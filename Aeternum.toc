@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: Aeternum
+## Notes: Gilden-Tools für Ordo Aeternum (WoW: Forever)
+## Author: Ordo Aeternum
+## Version: @project-version@
+## X-Curse-Project-ID: TODO_CURSEFORGE_PROJECT_ID
+## SavedVariables: AeternumDB
+
+Core.lua
+Data.lua
+UI\MainFrame.lua
+UI\MinimapButton.lua
+Modules\Crafters.lua
