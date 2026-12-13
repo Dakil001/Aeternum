@@ -2,11 +2,19 @@ name: Release Aeternum
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+    paths:
+      - 'Data.lua'
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-aeternum
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -17,8 +25,72 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Package & Upload to CurseForge
+      - name: Guard Data.lua-only push on main
+        id: guard
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          BEFORE="${{ github.event.before }}"
+          AFTER="${{ github.sha }}"
+
+          if [[ -z "$BEFORE" || "$BEFORE" == "0000000000000000000000000000000000000000" ]]; then
+            echo "No valid base commit for diff check; skipping auto-release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED_FILES="$(git diff --name-only "$BEFORE" "$AFTER")"
+          echo "Changed files:"
+          echo "$CHANGED_FILES"
+
+          if [[ "$CHANGED_FILES" == "Data.lua" && -f "Data.lua" ]]; then
+            echo "Only Data.lua changed; proceeding with CalVer auto-tag and release."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Non-Data.lua changes detected; skipping auto-tag and release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create and Push CalVer Tag for Data.lua Update
+        id: auto_tag
+        if: github.ref == 'refs/heads/main' && steps.guard.outputs.should_release == 'true'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch --tags --force
+
+          BASE_TAG="v$(TZ=Europe/Berlin date +%Y.%m.%d)"
+          TAG="$BASE_TAG"
+          COUNTER=2
+          while git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; do
+            TAG="${BASE_TAG}.${COUNTER}"
+            COUNTER=$((COUNTER + 1))
+          done
+
+          git tag -a "$TAG" -m "Data update $TAG"
+          git push origin "refs/tags/$TAG"
+
+          echo "Created and pushed tag: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Package & Upload to CurseForge (Tag Release)
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: BigWigsMods/packager@v2
         env:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Package & Upload to CurseForge (Data.lua Auto-Tag)
+        if: github.ref == 'refs/heads/main' && steps.auto_tag.outputs.tag != ''
+        shell: bash
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+          AUTO_TAG: ${{ steps.auto_tag.outputs.tag }}
+        run: |
+          PACKAGER_SCRIPT="$(mktemp)"
+          trap 'rm -f "$PACKAGER_SCRIPT"' EXIT
+          curl -fsSL https://raw.githubusercontent.com/BigWigsMods/packager/v2/release.sh -o "$PACKAGER_SCRIPT"
+          GITHUB_REF="refs/tags/${AUTO_TAG}" GITHUB_REF_NAME="${AUTO_TAG}" bash "$PACKAGER_SCRIPT"
