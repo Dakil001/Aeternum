@@ -5,10 +5,81 @@ ns.SUPPORTED_SCHEMA_VERSION = 1
 ns.GUILD_NAME = "Ordo Aeternum"
 ns.Modules = {}
 ns.UI = ns.UI or {}
+ns.syncListeners = {}
 ns.initialized = false
 
 local DEFAULT_MINIMAP_ANGLE = 225
 local DEFAULT_TAB_ID = "crafters"
+
+local guildMembersCache = {}
+local guildRosterLoaded = false
+
+function ns:StripRealm(name)
+    if type(name) ~= "string" or name == "" then
+        return ""
+    end
+    return name:match("^[^-]+") or name
+end
+
+local function RefreshGuildMembersCache()
+    if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
+        return
+    end
+
+    local numMembers = GetNumGuildMembers() or 0
+    if numMembers <= 0 then
+        return
+    end
+
+    local updated = {}
+    for i = 1, numMembers do
+        local fullName = GetGuildRosterInfo(i)
+        if type(fullName) == "string" and fullName ~= "" then
+            local shortName = ns:StripRealm(fullName)
+            if shortName ~= "" then
+                updated[shortName] = true
+            end
+        end
+    end
+
+    guildMembersCache = updated
+    guildRosterLoaded = true
+end
+
+function ns:IsGuildMember(charName)
+    local shortName = self:StripRealm(charName)
+    if shortName == "" then
+        return false
+    end
+
+    if not guildRosterLoaded then
+        RefreshGuildMembersCache()
+    end
+
+    if not guildRosterLoaded then
+        return false
+    end
+
+    return guildMembersCache[shortName] == true
+end
+
+function ns:RegisterSyncListener(fn)
+    if type(fn) ~= "function" then
+        return
+    end
+    for _, existing in ipairs(self.syncListeners) do
+        if existing == fn then
+            return
+        end
+    end
+    table.insert(self.syncListeners, fn)
+end
+
+function ns:NotifySyncUpdated()
+    for _, fn in ipairs(self.syncListeners) do
+        pcall(fn)
+    end
+end
 
 function ns:RegisterModule(mod)
     if type(mod) ~= "table" then
@@ -92,8 +163,10 @@ function ns:GetOnlineGuildMembers()
     for i = 1, numMembers do
         local fullName, _, _, _, _, _, _, _, isOnline = GetGuildRosterInfo(i)
         if type(fullName) == "string" and fullName ~= "" and isOnline then
-            local shortName = fullName:match("^[^-]+") or fullName
-            online[shortName] = true
+            local shortName = self:StripRealm(fullName)
+            if shortName ~= "" then
+                online[shortName] = true
+            end
         end
     end
 
@@ -151,6 +224,18 @@ function ns:Init()
     end
     if type(AeternumDB.lastTab) ~= "string" or AeternumDB.lastTab == "" then
         AeternumDB.lastTab = DEFAULT_TAB_ID
+    end
+
+    local rosterCacheFrame = CreateFrame("Frame")
+    rosterCacheFrame:RegisterEvent("GUILD_ROSTER_UPDATE")
+    rosterCacheFrame:SetScript("OnEvent", function()
+        RefreshGuildMembersCache()
+    end)
+    RefreshGuildMembersCache()
+    self:RequestGuildRoster()
+
+    if self.Sync and type(self.Sync.Init) == "function" then
+        self.Sync:Init()
     end
 
     table.sort(self.Modules, function(a, b)
