@@ -3,7 +3,7 @@
 ## Notes: Gilden-Tools für Ordo Aeternum (WoW: Forever)
 ## Author: Ordo Aeternum
 ## Version: @project-version@
-## X-Curse-Project-ID: TODO_CURSEFORGE_PROJECT_ID
+## X-Curse-Project-ID: 1872361
 ## SavedVariables: AeternumDB
 
 Core.lua
