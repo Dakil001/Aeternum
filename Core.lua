@@ -9,7 +9,7 @@ ns.syncListeners = {}
 ns.initialized = false
 
 local DEFAULT_MINIMAP_ANGLE = 225
-local DEFAULT_TAB_ID = "crafters"
+local DEFAULT_TAB_ID = "info"
 
 local guildMembersCache = {}
 local guildRosterLoaded = false

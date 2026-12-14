@@ -11,5 +11,7 @@ Sync.lua
 Data.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
+Modules\Info.lua
 Modules\Crafters.lua
 Modules\Members.lua
+Modules\Achievements.lua

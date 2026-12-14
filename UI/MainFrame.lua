@@ -5,6 +5,9 @@ ns.UI = ns.UI or {}
 local FRAME_NAME = "AeternumMainFrame"
 local FRAME_WIDTH = 580
 local FRAME_HEIGHT = 440
+local TAB_BAR_MARGIN_X = 18
+local TAB_BAR_GAP = 6
+local MAX_TAB_BAR_WIDTH = FRAME_WIDTH - (TAB_BAR_MARGIN_X * 2)
 
 local mainFrame
 local tabButtons = {}
@@ -214,11 +217,10 @@ function ns.UI:InitMainFrame()
     contentContainer:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 16, -74)
     contentContainer:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", -16, 36)
 
-    local tabX = 18
+    local rawButtonSum = 0
     for _, mod in ipairs(ns.Modules) do
         local tabBtn = CreateTabButton(mainFrame, mod)
-        tabBtn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", tabX, -44)
-        tabX = tabX + tabBtn:GetWidth() + 6
+        rawButtonSum = rawButtonSum + tabBtn:GetWidth()
         table.insert(tabButtons, tabBtn)
 
         local child = CreateFrame("Frame", nil, contentContainer)
@@ -228,6 +230,24 @@ function ns.UI:InitMainFrame()
         moduleFrames[mod.id] = child
         modulesById[mod.id] = mod
         mod.Build(child)
+    end
+
+    local numTabs = #tabButtons
+    if numTabs > 0 then
+        local totalGaps = (numTabs - 1) * TAB_BAR_GAP
+        local availableForButtons = MAX_TAB_BAR_WIDTH - totalGaps
+        if rawButtonSum > availableForButtons and rawButtonSum > 0 then
+            local scale = availableForButtons / rawButtonSum
+            for _, tabBtn in ipairs(tabButtons) do
+                tabBtn:SetWidth(math.max(56, math.floor(tabBtn:GetWidth() * scale)))
+            end
+        end
+
+        local tabX = TAB_BAR_MARGIN_X
+        for _, tabBtn in ipairs(tabButtons) do
+            tabBtn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", tabX, -44)
+            tabX = tabX + tabBtn:GetWidth() + TAB_BAR_GAP
+        end
     end
 
     CreateDivider(mainFrame, "BOTTOMLEFT", 16, 34, "BOTTOMRIGHT", -16, 34)
