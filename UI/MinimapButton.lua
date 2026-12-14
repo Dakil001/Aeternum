@@ -3,11 +3,28 @@ local _, ns = ...
 ns.UI = ns.UI or {}
 
 local BUTTON_NAME = "AeternumMinimapButton"
-local RADIUS = 80
+local EDGE_OFFSET = 5
 local DEFAULT_ANGLE = 225
 
 local minimapButton
 local isDragging = false
+
+local MINIMAP_SHAPES = {
+    ["ROUND"] = { true, true, true, true },
+    ["SQUARE"] = { false, false, false, false },
+    ["CORNER-TOPLEFT"] = { false, false, false, true },
+    ["CORNER-TOPRIGHT"] = { false, false, true, false },
+    ["CORNER-BOTTOMLEFT"] = { false, true, false, false },
+    ["CORNER-BOTTOMRIGHT"] = { true, false, false, false },
+    ["SIDE-LEFT"] = { false, true, false, true },
+    ["SIDE-RIGHT"] = { true, false, true, false },
+    ["SIDE-TOP"] = { false, false, true, true },
+    ["SIDE-BOTTOM"] = { true, true, false, false },
+    ["TRICORNER-TOPLEFT"] = { false, true, true, true },
+    ["TRICORNER-TOPRIGHT"] = { true, false, true, true },
+    ["TRICORNER-BOTTOMLEFT"] = { true, true, false, true },
+    ["TRICORNER-BOTTOMRIGHT"] = { true, true, true, false },
+}
 
 function ns.UI:UpdateMinimapButtonPosition()
     if not minimapButton or not Minimap then
@@ -19,8 +36,32 @@ function ns.UI:UpdateMinimapButtonPosition()
         or DEFAULT_ANGLE
 
     local rad = math.rad(angle)
-    local x = math.cos(rad) * RADIUS
-    local y = math.sin(rad) * RADIUS
+    local cosA, sinA = math.cos(rad), math.sin(rad)
+
+    local halfW = (Minimap:GetWidth() or 140) / 2 + EDGE_OFFSET
+    local halfH = (Minimap:GetHeight() or 140) / 2 + EDGE_OFFSET
+
+    local quadrant = 1
+    if cosA < 0 then
+        quadrant = quadrant + 1
+    end
+    if sinA > 0 then
+        quadrant = quadrant + 2
+    end
+
+    local shape = type(GetMinimapShape) == "function" and GetMinimapShape() or "ROUND"
+    local quadrants = MINIMAP_SHAPES[shape] or MINIMAP_SHAPES["ROUND"]
+
+    local x, y
+    if quadrants[quadrant] then
+        x = cosA * halfW
+        y = sinA * halfH
+    else
+        local diagW = math.sqrt(2 * halfW * halfW) - 10
+        local diagH = math.sqrt(2 * halfH * halfH) - 10
+        x = math.max(-halfW, math.min(cosA * diagW, halfW))
+        y = math.max(-halfH, math.min(sinA * diagH, halfH))
+    end
 
     minimapButton:ClearAllPoints()
     minimapButton:SetPoint("CENTER", Minimap, "CENTER", x, y)
@@ -132,5 +173,18 @@ function ns.UI:InitMinimapButton()
     end)
 
     self:UpdateMinimapButtonPosition()
+
+    local refreshFrame = CreateFrame("Frame")
+    refreshFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+    refreshFrame:SetScript("OnEvent", function()
+        ns.UI:UpdateMinimapButtonPosition()
+    end)
+
+    if type(Minimap.HookScript) == "function" then
+        Minimap:HookScript("OnSizeChanged", function()
+            ns.UI:UpdateMinimapButtonPosition()
+        end)
+    end
+
     return minimapButton
 end

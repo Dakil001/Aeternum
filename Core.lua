@@ -7,12 +7,91 @@ ns.Modules = {}
 ns.UI = ns.UI or {}
 ns.syncListeners = {}
 ns.initialized = false
+ns.syncVersion = 0
+
+function ns:GetVersion()
+    local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+    if type(getMeta) == "function" then
+        local ok, version = pcall(getMeta, ns.addonName or "Aeternum", "Version")
+        if ok and type(version) == "string" and version ~= "" and version:sub(1, 1) ~= "@" then
+            return version
+        end
+    end
+    return ""
+end
+
+function ns:GetFilter(group, key, defaultValue)
+    local f = type(AeternumDB) == "table" and type(AeternumDB.filters) == "table"
+        and type(AeternumDB.filters[group]) == "table" and AeternumDB.filters[group] or nil
+    if f == nil or f[key] == nil then
+        return defaultValue == true
+    end
+    return f[key] == true
+end
+
+function ns:SetFilter(group, key, value)
+    if type(AeternumDB) ~= "table" then
+        return
+    end
+    if type(AeternumDB.filters) ~= "table" then
+        AeternumDB.filters = {}
+    end
+    if type(AeternumDB.filters[group]) ~= "table" then
+        AeternumDB.filters[group] = {}
+    end
+    AeternumDB.filters[group][key] = value and true or false
+end
 
 local DEFAULT_MINIMAP_ANGLE = 225
 local DEFAULT_TAB_ID = "info"
 
-local guildMembersCache = {}
-local guildRosterLoaded = false
+local syncNotifyPending = false
+
+local UTF8_UPPER_TO_LOWER = {
+    ["Ä"] = "ä",
+    ["Ö"] = "ö",
+    ["Ü"] = "ü",
+    ["Á"] = "á",
+    ["É"] = "é",
+    ["Í"] = "í",
+    ["Ó"] = "ó",
+    ["Ú"] = "ú",
+    ["À"] = "à",
+    ["È"] = "è",
+    ["Ì"] = "ì",
+    ["Ò"] = "ò",
+    ["Ù"] = "ù",
+    ["Â"] = "â",
+    ["Ê"] = "ê",
+    ["Î"] = "î",
+    ["Ô"] = "ô",
+    ["Û"] = "û",
+    ["Ñ"] = "ñ",
+}
+
+function ns:PixelSize(region)
+    if region and type(region.SetSnapToPixelGrid) == "function" then
+        pcall(region.SetSnapToPixelGrid, region, false)
+        if type(region.SetTexelSnappingBias) == "function" then
+            pcall(region.SetTexelSnappingBias, region, 0)
+        end
+    end
+    local frame = region
+    if region and type(region.GetParent) == "function" and type(region.GetEffectiveScale) ~= "function" then
+        frame = region:GetParent()
+    end
+    local scale = frame and type(frame.GetEffectiveScale) == "function" and frame:GetEffectiveScale() or nil
+    if type(scale) ~= "number" or scale <= 0 then
+        return 1
+    end
+    if type(PixelUtil) == "table" and type(PixelUtil.GetNearestPixelSize) == "function" then
+        local ok, size = pcall(PixelUtil.GetNearestPixelSize, 1, scale, 1)
+        if ok and type(size) == "number" and size > 0 then
+            return size
+        end
+    end
+    return 1
+end
 
 function ns:StripRealm(name)
     if type(name) ~= "string" or name == "" then
@@ -21,46 +100,89 @@ function ns:StripRealm(name)
     return name:match("^[^-]+") or name
 end
 
-local function RefreshGuildMembersCache()
-    if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
-        return
+function ns:LowerUTF8(text)
+    if type(text) ~= "string" then
+        return ""
+    end
+    local lowered = string.lower(text)
+    for upperChar, lowerChar in pairs(UTF8_UPPER_TO_LOWER) do
+        lowered = lowered:gsub(upperChar, lowerChar)
+    end
+    return lowered
+end
+
+function ns:TruncateUTF8(text, maxChars)
+    if type(text) ~= "string" or text == "" then
+        return ""
+    end
+    if not maxChars or maxChars <= 0 then
+        return ""
     end
 
-    local numMembers = GetNumGuildMembers() or 0
-    if numMembers <= 0 then
-        return
+    local count = 0
+    local pos = 1
+    local len = #text
+    local cutPos = nil
+
+    while pos <= len do
+        local b = string.byte(text, pos)
+        local charLen = 1
+        if b >= 0xF0 then
+            charLen = 4
+        elseif b >= 0xE0 then
+            charLen = 3
+        elseif b >= 0xC0 then
+            charLen = 2
+        end
+        count = count + 1
+        if count == maxChars - 2 then
+            cutPos = pos - 1
+        end
+        if count > maxChars then
+            if maxChars <= 3 then
+                return string.rep(".", maxChars)
+            end
+            local safeEnd = cutPos or (pos - 1)
+            return text:sub(1, safeEnd) .. "..."
+        end
+        pos = pos + charLen
     end
 
-    local updated = {}
-    for i = 1, numMembers do
-        local fullName = GetGuildRosterInfo(i)
-        if type(fullName) == "string" and fullName ~= "" then
-            local shortName = ns:StripRealm(fullName)
-            if shortName ~= "" then
-                updated[shortName] = true
+    return text
+end
+
+local function ResolveClassToken(classFileName, localizedClass)
+    if type(classFileName) == "string" and classFileName ~= "" then
+        return classFileName
+    end
+    if type(localizedClass) == "string" and localizedClass ~= "" then
+        if type(LOCALIZED_CLASS_NAMES_MALE) == "table" then
+            for token, label in pairs(LOCALIZED_CLASS_NAMES_MALE) do
+                if label == localizedClass then
+                    return token
+                end
+            end
+        end
+        if type(LOCALIZED_CLASS_NAMES_FEMALE) == "table" then
+            for token, label in pairs(LOCALIZED_CLASS_NAMES_FEMALE) do
+                if label == localizedClass then
+                    return token
+                end
             end
         end
     end
-
-    guildMembersCache = updated
-    guildRosterLoaded = true
+    return nil
 end
 
-function ns:IsGuildMember(charName)
-    local shortName = self:StripRealm(charName)
-    if shortName == "" then
-        return false
+function ns:GetClassColor(classFileName, localizedClass, fallbackR, fallbackG, fallbackB)
+    local token = ResolveClassToken(classFileName, localizedClass)
+    if type(RAID_CLASS_COLORS) == "table" and type(token) == "string" then
+        local color = RAID_CLASS_COLORS[token]
+        if color then
+            return color.r or 1, color.g or 1, color.b or 1
+        end
     end
-
-    if not guildRosterLoaded then
-        RefreshGuildMembersCache()
-    end
-
-    if not guildRosterLoaded then
-        return false
-    end
-
-    return guildMembersCache[shortName] == true
+    return fallbackR or 1, fallbackG or 1, fallbackB or 1
 end
 
 function ns:RegisterSyncListener(fn)
@@ -76,8 +198,23 @@ function ns:RegisterSyncListener(fn)
 end
 
 function ns:NotifySyncUpdated()
-    for _, fn in ipairs(self.syncListeners) do
-        pcall(fn)
+    self.syncVersion = self.syncVersion + 1
+    if syncNotifyPending then
+        return
+    end
+    syncNotifyPending = true
+
+    local function Fire()
+        syncNotifyPending = false
+        for _, fn in ipairs(ns.syncListeners) do
+            pcall(fn)
+        end
+    end
+
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(0.5, Fire)
+    else
+        Fire()
     end
 end
 
@@ -145,34 +282,6 @@ function ns:GetDataUpdatedAtDisplay()
     return "Keine Daten"
 end
 
-function ns:RequestGuildRoster()
-    if C_GuildInfo and type(C_GuildInfo.GuildRoster) == "function" then
-        C_GuildInfo.GuildRoster()
-    elseif type(GuildRoster) == "function" then
-        GuildRoster()
-    end
-end
-
-function ns:GetOnlineGuildMembers()
-    local online = {}
-    if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
-        return online
-    end
-
-    local numMembers = GetNumGuildMembers() or 0
-    for i = 1, numMembers do
-        local fullName, _, _, _, _, _, _, _, isOnline = GetGuildRosterInfo(i)
-        if type(fullName) == "string" and fullName ~= "" and isOnline then
-            local shortName = self:StripRealm(fullName)
-            if shortName ~= "" then
-                online[shortName] = true
-            end
-        end
-    end
-
-    return online
-end
-
 local function RegisterSlashCommands()
     SLASH_AETERNUM1 = "/aet"
     SLASH_AETERNUM2 = "/aeternum"
@@ -189,6 +298,7 @@ local function RegisterSlashCommands()
             end
             AeternumDB.minimapAngle = DEFAULT_MINIMAP_ANGLE
             AeternumDB.point = nil
+            AeternumDB.size = nil
 
             if ns.UI then
                 if type(ns.UI.ResetPosition) == "function" then
@@ -200,7 +310,7 @@ local function RegisterSlashCommands()
             end
 
             if DEFAULT_CHAT_FRAME then
-                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r Fensterposition und Minimap-Winkel zurückgesetzt.")
+                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r Fensterposition, Fenstergröße und Minimap-Winkel zurückgesetzt.")
             end
         else
             if DEFAULT_CHAT_FRAME then
@@ -226,16 +336,16 @@ function ns:Init()
         AeternumDB.lastTab = DEFAULT_TAB_ID
     end
 
-    local rosterCacheFrame = CreateFrame("Frame")
-    rosterCacheFrame:RegisterEvent("GUILD_ROSTER_UPDATE")
-    rosterCacheFrame:SetScript("OnEvent", function()
-        RefreshGuildMembersCache()
-    end)
-    RefreshGuildMembersCache()
+    if self.Roster and type(self.Roster.Init) == "function" then
+        self.Roster:Init()
+    end
     self:RequestGuildRoster()
 
     if self.Sync and type(self.Sync.Init) == "function" then
         self.Sync:Init()
+    end
+    if self.Professions and type(self.Professions.Init) == "function" then
+        self.Professions:Init()
     end
 
     table.sort(self.Modules, function(a, b)

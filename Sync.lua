@@ -10,6 +10,7 @@ local MAX_DISCORD_LEN = 32
 local FUTURE_TS_TOLERANCE = 300
 local ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
 local PROFILE_ID_LEN = 8
+local VREQ_COOLDOWN = 60
 
 local syncInitialized = false
 local driverFrame
@@ -17,6 +18,8 @@ local eventFrame
 local sendQueue = {}
 local sendCooldown = 0
 local timers = {}
+local handlers = {}
+local vreqCooldowns = {}
 
 local collectingHave = false
 local helloSinceTs = 0
@@ -168,11 +171,15 @@ local function GenerateProfileId()
     return table.concat(chars)
 end
 
-local function GetPlayerName()
+local function GetBasePlayerName()
     if type(UnitName) ~= "function" then
         return ""
     end
     return SanitizeField(ns:StripRealm(UnitName("player")), nil, 48)
+end
+
+local function GetPlayerName()
+    return SanitizeField(ns:GetOwnName(), nil, 48)
 end
 
 local function GetLocalMaxTimestamp()
@@ -433,12 +440,24 @@ local function OnAddonMessage(prefix, message, channel, sender)
 
     local shortSender = ns:StripRealm(sender)
     local playerName = GetPlayerName()
-    if shortSender == "" or shortSender == playerName then
+    local basePlayerName = GetBasePlayerName()
+    if shortSender == "" or shortSender == playerName or (basePlayerName ~= "" and shortSender == basePlayerName) then
         return
     end
 
     if channel == "WHISPER" and not ns:IsGuildMember(shortSender) then
         return
+    end
+
+    if type(AeternumDB) == "table" then
+        if type(AeternumDB.addonUsers) ~= "table" then
+            AeternumDB.addonUsers = {}
+        end
+        local firstSeen = AeternumDB.addonUsers[shortSender] == nil
+        AeternumDB.addonUsers[shortSender] = type(time) == "function" and time() or 0
+        if firstSeen then
+            ns:NotifySyncUpdated()
+        end
     end
 
     local parts = SplitExact(message, "|")
@@ -452,6 +471,101 @@ local function OnAddonMessage(prefix, message, channel, sender)
         HandleHaveMessage(parts, channel, sender)
     elseif msgType == "REQ" then
         HandleReqMessage(parts, channel, sender)
+    elseif type(handlers[msgType]) == "function" then
+        pcall(handlers[msgType], parts, channel, shortSender, sender)
+    end
+end
+
+function ns.Sync:RegisterHandler(msgType, fn)
+    if type(msgType) == "string" and msgType ~= "" and type(fn) == "function" then
+        handlers[msgType] = fn
+    end
+end
+
+function ns.Sync:Enqueue(message, channel, target)
+    EnqueueMessage(message, channel, target)
+end
+
+function ns.Sync:After(delay, fn)
+    ScheduleAfter(delay, fn)
+end
+
+local function CleanVersion(v)
+    if type(v) ~= "string" then
+        return nil
+    end
+    v = v:match("^%s*(.-)%s*$") or ""
+    if v == "" or #v > 16 or not v:match("^[%w%.%-_]+$") then
+        return nil
+    end
+    return v
+end
+
+local function StoreVersion(name, version)
+    version = CleanVersion(version)
+    if not version or type(name) ~= "string" or name == "" or type(AeternumDB) ~= "table" then
+        return
+    end
+    local resolved = ns:ResolveGuildMemberName(name) or ns:StripRealm(name)
+    if resolved == "" then
+        return
+    end
+    if type(AeternumDB.addonVersions) ~= "table" then
+        AeternumDB.addonVersions = {}
+    end
+    local old = AeternumDB.addonVersions[resolved]
+    AeternumDB.addonVersions[resolved] = {
+        v = version,
+        t = type(time) == "function" and time() or 0,
+    }
+    if not (type(old) == "table" and old.v == version) then
+        ns:NotifySyncUpdated()
+    end
+end
+
+function ns.Sync:GetAddonVersion(name)
+    name = ns:StripRealm(name)
+    if name == "" then
+        return nil
+    end
+    if name == GetPlayerName() then
+        local own = CleanVersion(ns:GetVersion())
+        return own, nil
+    end
+    local versions = type(AeternumDB) == "table" and type(AeternumDB.addonVersions) == "table"
+        and AeternumDB.addonVersions or nil
+    if not versions then
+        return nil
+    end
+    local rec = versions[name]
+    if type(rec) ~= "table" then
+        local resolved = ns:ResolveGuildMemberName(name)
+        if resolved then
+            rec = versions[resolved]
+        end
+    end
+    if type(rec) == "table" and type(rec.v) == "string" then
+        return rec.v, tonumber(rec.t)
+    end
+    return nil
+end
+
+handlers["VER"] = function(parts, _, shortSender)
+    StoreVersion(shortSender, parts[2])
+end
+
+handlers["VREQ"] = function(parts, _, shortSender, sender)
+    StoreVersion(shortSender, parts[2])
+    local nowClock = type(GetTime) == "function" and GetTime() or 0
+    if (vreqCooldowns[shortSender] or 0) > nowClock then
+        return
+    end
+    vreqCooldowns[shortSender] = nowClock + VREQ_COOLDOWN
+    local own = CleanVersion(ns:GetVersion())
+    if own then
+        ScheduleAfter(1 + math.random() * 9, function()
+            EnqueueMessage("VER|" .. own, "WHISPER", sender)
+        end)
     end
 end
 
@@ -460,6 +574,40 @@ function ns.Sync:GetAllProfiles()
         return AeternumDB.syncCache
     end
     return {}
+end
+
+function ns.Sync:MigrateOwnName()
+    if type(AeternumDB) ~= "table" or type(AeternumDB.syncCache) ~= "table" then
+        return false
+    end
+    local pid = AeternumDB.myProfileId
+    local entry = pid and AeternumDB.syncCache[pid] or nil
+    local fullName = GetPlayerName()
+    local baseName = GetBasePlayerName()
+    if type(entry) ~= "table" or fullName == "" or baseName == "" or fullName == baseName then
+        return false
+    end
+
+    local changed = false
+    local newMain = entry.main
+    if entry.main == baseName then
+        newMain = fullName
+        changed = true
+    end
+
+    local newTwinks = {}
+    for _, name in ipairs(entry.twinks or {}) do
+        if name == baseName then
+            name = fullName
+            changed = true
+        end
+        table.insert(newTwinks, name)
+    end
+
+    if changed then
+        self:UpdateOwnProfile(entry.discord or "", newMain, newTwinks)
+    end
+    return changed
 end
 
 function ns.Sync:GetOwnProfile()
@@ -549,6 +697,10 @@ function ns.Sync:Init()
         OnAddonMessage(prefix, message, channel, sender)
     end)
 
+    ns:RegisterRosterListener(function()
+        self:MigrateOwnName()
+    end)
+
     local playerName = GetPlayerName()
     local myId = AeternumDB.myProfileId
     local own = AeternumDB.syncCache[myId]
@@ -585,9 +737,20 @@ function ns.Sync:Init()
         end
     end
 
+    self:MigrateOwnName()
+
     if ownChanged then
-        self:BroadcastOwnProfile()
-        ns:NotifySyncUpdated()
+        if ns:HasResolvedOwnName() then
+            self:BroadcastOwnProfile()
+            ns:NotifySyncUpdated()
+        else
+            ScheduleAfter(4, function()
+                if not self:MigrateOwnName() then
+                    self:BroadcastOwnProfile()
+                    ns:NotifySyncUpdated()
+                end
+            end)
+        end
     end
 
     local helloDelay = math.random(5, 12)
@@ -599,6 +762,15 @@ function ns.Sync:Init()
         bestHaveSender = nil
 
         EnqueueMessage(string.format("HELLO|%d|%d", PROTOCOL_VERSION, localMaxTs), "GUILD")
+
+        local ownVersion = CleanVersion(ns:GetVersion())
+        if ownVersion then
+            if type(AeternumDB.addonVersions) ~= "table" or next(AeternumDB.addonVersions) == nil then
+                EnqueueMessage("VREQ|" .. ownVersion, "GUILD")
+            else
+                EnqueueMessage("VER|" .. ownVersion, "GUILD")
+            end
+        end
 
         ScheduleAfter(2.0, function()
             collectingHave = false

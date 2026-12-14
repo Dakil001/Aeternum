@@ -3,11 +3,14 @@
 ## Notes: Gilden-Tools für Ordo Aeternum (WoW: Forever)
 ## Author: Ordo Aeternum
 ## Version: @project-version@
+## IconTexture: Interface\Icons\INV_Misc_Book_09
 ## X-Curse-Project-ID: 1872361
 ## SavedVariables: AeternumDB
 
 Core.lua
+Roster.lua
 Sync.lua
+Professions.lua
 Data.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
@@ -15,3 +18,4 @@ Modules\Info.lua
 Modules\Crafters.lua
 Modules\Members.lua
 Modules\Achievements.lua
+Modules\Settings.lua

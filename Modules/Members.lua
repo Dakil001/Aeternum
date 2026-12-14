@@ -1,67 +1,41 @@
 local _, ns = ...
 
-local ROW_WIDTH = 512
-local ROW_HEIGHT = 24
+local ROW_HEIGHT = 28
 local FEEDBACK_DURATION = 3.5
+local MAX_LEVEL = 60
+local RANGE_LEVELS = 4
 
-local UTF8_UPPER_TO_LOWER = {
-    ["Ä"] = "ä",
-    ["Ö"] = "ö",
-    ["Ü"] = "ü",
-    ["Á"] = "á",
-    ["É"] = "é",
-    ["Í"] = "í",
-    ["Ó"] = "ó",
-    ["Ú"] = "ú",
-}
+local rootFrame
+local profilePanel
+local discordBox
+local mainLabel
+local twinksLabel
+local setMainBtn
+local feedbackText
+local feedbackRemaining = 0
 
-local function LowerUTF8(text)
-    if type(text) ~= "string" then
-        return ""
-    end
-    local lowered = string.lower(text)
-    for upperChar, lowerChar in pairs(UTF8_UPPER_TO_LOWER) do
-        lowered = lowered:gsub(upperChar, lowerChar)
-    end
-    return lowered
-end
+local headerFrame
+local headerCols = {}
+local scrollFrame
+local scrollChild
+local statusText
+local emptyText
+local rowPool = {}
 
-local function TruncateUTF8(text, maxChars)
-    if type(text) ~= "string" or text == "" then
-        return ""
-    end
-    if not maxChars or maxChars <= 0 then
-        return ""
-    end
+local searchQuery = ""
+local onlineOnly = false
+local twinksOnly = false
+local maxLevelOnly = false
+local ownRangeOnly = false
+local isEditingDiscord = false
+local lastSyncedOwnUpdatedAt = nil
+local expandedId = nil
 
-    local count = 0
-    local pos = 1
-    local len = #text
-    local cutPos = nil
-
-    while pos <= len do
-        local b = string.byte(text, pos)
-        local charLen = 1
-        if b >= 0xF0 then
-            charLen = 4
-        elseif b >= 0xE0 then
-            charLen = 3
-        elseif b >= 0xC0 then
-            charLen = 2
-        end
-        count = count + 1
-        if count == maxChars - 2 then
-            cutPos = pos - 1
-        end
-        if count > maxChars then
-            local safeEnd = cutPos or (pos - 1)
-            return text:sub(1, safeEnd) .. "..."
-        end
-        pos = pos + charLen
-    end
-
-    return text
-end
+local baseItems = nil
+local baseOnlinePlayers = 0
+local baseKey = nil
+local lastRenderKey = nil
+local currentAvailWidth = 854
 
 local function FormatTimestamp(ts)
     local num = tonumber(ts) or 0
@@ -106,25 +80,25 @@ local function CreateActionButton(parent, width, height, text, isGold)
 
     btn.borderTop = btn:CreateTexture(nil, "BORDER")
     btn.borderTop:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.borderTop:SetHeight(1)
+    btn.borderTop:SetHeight(ns:PixelSize(btn.borderTop))
     btn.borderTop:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
     btn.borderTop:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
 
     btn.borderBottom = btn:CreateTexture(nil, "BORDER")
     btn.borderBottom:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.borderBottom:SetHeight(1)
+    btn.borderBottom:SetHeight(ns:PixelSize(btn.borderBottom))
     btn.borderBottom:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
     btn.borderBottom:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
 
     btn.borderLeft = btn:CreateTexture(nil, "BORDER")
     btn.borderLeft:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.borderLeft:SetWidth(1)
+    btn.borderLeft:SetWidth(ns:PixelSize(btn.borderLeft))
     btn.borderLeft:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
     btn.borderLeft:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
 
     btn.borderRight = btn:CreateTexture(nil, "BORDER")
     btn.borderRight:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.borderRight:SetWidth(1)
+    btn.borderRight:SetWidth(ns:PixelSize(btn.borderRight))
     btn.borderRight:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
     btn.borderRight:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
 
@@ -133,7 +107,7 @@ local function CreateActionButton(parent, width, height, text, isGold)
     highlight:SetVertexColor(1, 1, 1, 0.08)
     highlight:SetAllPoints(btn)
 
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
     btn.label:SetText(text)
     btn.isGold = isGold and true or false
@@ -150,26 +124,6 @@ local function CreateActionButton(parent, width, height, text, isGold)
     btn:SetEnabledState(true)
     return btn
 end
-
-local rootFrame
-local profilePanel
-local discordBox
-local mainLabel
-local twinksLabel
-local setMainBtn
-local feedbackText
-local feedbackRemaining = 0
-
-local scrollFrame
-local scrollChild
-local statusText
-local emptyText
-local rowPool = {}
-
-local searchQuery = ""
-local onlineOnly = false
-local isEditingDiscord = false
-local lastSyncedOwnUpdatedAt = nil
 
 local function ShowFeedback(msg)
     if not feedbackText or not profilePanel then
@@ -191,6 +145,9 @@ local function RefreshOwnProfileUI(forceDiscord)
     if not ns.Sync or type(ns.Sync.GetOwnProfile) ~= "function" then
         return
     end
+    if type(ns.Sync.MigrateOwnName) == "function" then
+        ns.Sync:MigrateOwnName()
+    end
 
     local own, _, currentPlayer = ns.Sync:GetOwnProfile()
     local mainName = (type(own) == "table" and type(own.main) == "string" and own.main ~= "")
@@ -202,12 +159,18 @@ local function RefreshOwnProfileUI(forceDiscord)
     local ownUpdatedAt = (type(own) == "table" and own.updatedAt) or 0
 
     if mainLabel then
-        mainLabel:SetText("Main: |cffffd84d" .. TruncateUTF8(mainName, 34) .. "|r")
+        mainLabel:SetText("Main: |cffffd84d" .. mainName .. "|r")
     end
 
     if twinksLabel then
-        local twinksJoined = (#twinks > 0) and table.concat(twinks, ", ") or "-"
-        twinksLabel:SetText("Twinks: |cffd8dde6" .. TruncateUTF8(twinksJoined, 52) .. "|r")
+        local otherTwinks = {}
+        for _, twinkName in ipairs(twinks) do
+            if twinkName ~= mainName then
+                table.insert(otherTwinks, twinkName)
+            end
+        end
+        local twinksJoined = (#otherTwinks > 0) and table.concat(otherTwinks, ", ") or "-"
+        twinksLabel:SetText("Twinks: |cffd8dde6" .. twinksJoined .. "|r")
     end
 
     if setMainBtn then
@@ -222,6 +185,120 @@ local function RefreshOwnProfileUI(forceDiscord)
     end
 end
 
+local function ComputeLayout(availWidth)
+    local w = (type(availWidth) == "number" and availWidth > 200) and availWidth or 854
+    local mainX = 26
+    local lvlW = 30
+    local countW = 64
+    local twinkLvlW = 30
+    local twinkDotReserve = 18
+    local gaps = 44
+
+    local flex = math.max(300, w - mainX - lvlW - countW - twinkLvlW - twinkDotReserve - gaps)
+    local mainW = math.floor(flex * 0.25)
+    local rankW = math.floor(flex * 0.16)
+    local roleW = math.floor(flex * 0.14)
+    local discordW = math.floor(flex * 0.18)
+    local twinkW = math.max(80, flex - mainW - rankW - roleW - discordW)
+
+    local lvlX = mainX + mainW + 6
+    local rankX = lvlX + lvlW + 6
+    local roleX = rankX + rankW + 6
+    local discordX = roleX + roleW + 6
+    local countX = discordX + discordW + 6
+    local twinkLvlX = countX + countW + 8
+    local twinkDotX = twinkLvlX + twinkLvlW + 6
+    local twinkTextX = twinkDotX + twinkDotReserve
+
+    return {
+        availWidth = w,
+        mainX = mainX,
+        mainW = mainW,
+        lvlX = lvlX,
+        lvlW = lvlW,
+        rankX = rankX,
+        rankW = rankW,
+        roleX = roleX,
+        roleW = roleW,
+        discordX = discordX,
+        discordW = discordW,
+        countX = countX,
+        countW = countW,
+        twinkLvlX = twinkLvlX,
+        twinkLvlW = twinkLvlW,
+        twinkDotX = twinkDotX,
+        twinkTextX = twinkTextX,
+        twinkW = twinkW,
+    }
+end
+
+local function UpdateHeaderLayout(layout)
+    if not headerFrame then
+        return
+    end
+    local function Place(fs, x, w)
+        if fs then
+            fs:ClearAllPoints()
+            fs:SetPoint("LEFT", headerFrame, "LEFT", x, 0)
+            fs:SetWidth(w)
+        end
+    end
+    Place(headerCols.main, layout.mainX, math.max(40, layout.mainW - 20))
+    if headerCols.addonBtn then
+        headerCols.addonBtn:ClearAllPoints()
+        headerCols.addonBtn:SetPoint("LEFT", headerFrame, "LEFT", layout.mainX + layout.mainW - 16, 0)
+    end
+    Place(headerCols.lvl, layout.lvlX, layout.lvlW)
+    Place(headerCols.rank, layout.rankX, layout.rankW)
+    Place(headerCols.role, layout.roleX, layout.roleW)
+    Place(headerCols.discord, layout.discordX, layout.discordW)
+    Place(headerCols.count, layout.countX, layout.countW)
+    Place(headerCols.twinkLvl, layout.twinkLvlX, layout.twinkLvlW)
+    Place(headerCols.twink, layout.twinkDotX, layout.twinkW + 18)
+end
+
+local function ApplyRowLayout(row, layout)
+    row.mainText:ClearAllPoints()
+    row.mainText:SetPoint("LEFT", row, "LEFT", layout.mainX, 0)
+    row.mainText:SetWidth(math.max(40, layout.mainW - 20))
+
+    row.addonIcon:ClearAllPoints()
+    row.addonIcon:SetPoint("LEFT", row, "LEFT", layout.mainX + layout.mainW - 16, 0)
+
+    row.levelText:ClearAllPoints()
+    row.levelText:SetPoint("LEFT", row, "LEFT", layout.lvlX, 0)
+    row.levelText:SetWidth(layout.lvlW)
+
+    row.rankText:ClearAllPoints()
+    row.rankText:SetPoint("LEFT", row, "LEFT", layout.rankX, 0)
+    row.rankText:SetWidth(layout.rankW)
+
+    row.roleText:ClearAllPoints()
+    row.roleText:SetPoint("LEFT", row, "LEFT", layout.roleX, 0)
+    row.roleText:SetWidth(layout.roleW)
+
+    row.discordText:ClearAllPoints()
+    row.discordText:SetPoint("LEFT", row, "LEFT", layout.discordX, 0)
+    row.discordText:SetWidth(layout.discordW)
+
+    row.countText:ClearAllPoints()
+    row.countText:SetPoint("LEFT", row, "LEFT", layout.countX, 0)
+    row.countText:SetWidth(layout.countW)
+
+    row.twinkLevelText:ClearAllPoints()
+    row.twinkLevelText:SetPoint("LEFT", row, "LEFT", layout.twinkLvlX, 0)
+    row.twinkLevelText:SetWidth(layout.twinkLvlW)
+
+    row.twinkDot:ClearAllPoints()
+    row.twinkDot:SetPoint("LEFT", row, "LEFT", layout.twinkDotX, 0)
+
+    row.twinkText:ClearAllPoints()
+    row.twinkText:SetPoint("LEFT", row, "LEFT", layout.twinkTextX, 0)
+    row.twinkText:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+end
+
+local RefreshList
+
 local function GetOrCreateRow(index)
     local row = rowPool[index]
     if row then
@@ -229,18 +306,14 @@ local function GetOrCreateRow(index)
     end
 
     row = CreateFrame("Button", nil, scrollChild)
-    row:SetSize(ROW_WIDTH, ROW_HEIGHT)
+    row:SetHeight(ROW_HEIGHT)
     row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -((index - 1) * ROW_HEIGHT))
-    row:RegisterForClicks("LeftButtonUp")
+    row:SetPoint("TOPRIGHT", scrollChild, "TOPRIGHT", 0, -((index - 1) * ROW_HEIGHT))
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
     row.bg = row:CreateTexture(nil, "BACKGROUND")
     row.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
     row.bg:SetAllPoints(row)
-    if index % 2 == 0 then
-        row.bg:SetVertexColor(0.14, 0.15, 0.19, 0.35)
-    else
-        row.bg:SetVertexColor(0.08, 0.09, 0.12, 0.20)
-    end
 
     local highlight = row:CreateTexture(nil, "HIGHLIGHT")
     highlight:SetTexture("Interface\\Buttons\\WHITE8x8")
@@ -248,34 +321,80 @@ local function GetOrCreateRow(index)
     highlight:SetAllPoints(row)
 
     row.onlineDot = row:CreateTexture(nil, "ARTWORK")
-    row.onlineDot:SetSize(12, 12)
+    row.onlineDot:SetSize(14, 14)
     row.onlineDot:SetPoint("LEFT", row, "LEFT", 6, 0)
 
-    row.mainText = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    row.mainText:SetPoint("LEFT", row, "LEFT", 24, 0)
-    row.mainText:SetWidth(194)
-    row.mainText:SetJustifyH("LEFT")
-    row.mainText:SetWordWrap(false)
+    local function ColText(justify)
+        local fs = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        fs:SetJustifyH(justify or "LEFT")
+        fs:SetWordWrap(false)
+        return fs
+    end
 
-    row.discordText = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    row.discordText:SetPoint("LEFT", row, "LEFT", 224, 0)
-    row.discordText:SetWidth(122)
-    row.discordText:SetJustifyH("LEFT")
-    row.discordText:SetWordWrap(false)
+    row.mainText = ColText("LEFT")
+    row.addonIcon = row:CreateTexture(nil, "ARTWORK")
+    row.addonIcon:SetSize(16, 16)
+    row.addonIcon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
+    row.addonIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
-    row.twinksText = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    row.twinksText:SetPoint("LEFT", row, "LEFT", 352, 0)
-    row.twinksText:SetWidth(154)
-    row.twinksText:SetJustifyH("LEFT")
-    row.twinksText:SetWordWrap(false)
-    row.twinksText:SetTextColor(0.75, 0.78, 0.84)
+    row.addonHit = CreateFrame("Button", nil, row)
+    row.addonHit:SetAllPoints(row.addonIcon)
+    row.addonHit:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    row.addonHit:SetScript("OnEnter", function()
+        if row.addonChars then
+            ns.UI:ShowAddonTooltip(row.addonHit, row.addonChars)
+        end
+    end)
+    row.addonHit:SetScript("OnLeave", function()
+        ns.UI:HideAddonTooltip()
+    end)
+    row.addonHit:SetScript("OnClick", function(_, button)
+        local onClick = row:GetScript("OnClick")
+        if onClick then
+            onClick(row, button)
+        end
+    end)
+
+    row.levelText = ColText("LEFT")
+    row.rankText = ColText("LEFT")
+    row.roleText = ColText("LEFT")
+    row.discordText = ColText("LEFT")
+    row.countText = ColText("LEFT")
+    row.twinkLevelText = ColText("LEFT")
+
+    row.twinkDot = row:CreateTexture(nil, "ARTWORK")
+    row.twinkDot:SetSize(14, 14)
+
+    row.twinkText = ColText("LEFT")
 
     row:SetScript("OnClick", function(self, button)
-        if button == "LeftButton" and self.entry then
-            local target = self.entry.onlineChar or self.entry.main
-            if type(target) == "string" and target ~= "" and type(ChatFrame_SendTell) == "function" then
-                ChatFrame_SendTell(target)
+        local item = self.entry
+        if not item then
+            return
+        end
+        if button == "RightButton" then
+            if self.sub then
+                expandedId = nil
+                RefreshList(false)
+            elseif #item.twinkList > 0 then
+                if expandedId == item.id then
+                    expandedId = nil
+                else
+                    expandedId = item.id
+                end
+                RefreshList(false)
             end
+            return
+        end
+
+        local target
+        if self.sub then
+            target = self.sub.name
+        else
+            target = item.onlineChar or item.main
+        end
+        if type(target) == "string" and target ~= "" and type(ChatFrame_SendTell) == "function" then
+            ChatFrame_SendTell(target)
         end
     end)
 
@@ -287,7 +406,33 @@ local function GetOrCreateRow(index)
 
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:ClearLines()
-        GameTooltip:AddLine(item.main, 1, 0.85, 0.30)
+
+        if self.sub then
+            local r, g, b = ns:GetClassColor(self.sub.class, nil, 1, 0.85, 0.30)
+            GameTooltip:AddLine(self.sub.name, r, g, b)
+            GameTooltip:AddLine("Twink von " .. item.main, 0.88, 0.88, 0.92)
+            if self.sub.level then
+                GameTooltip:AddLine("Level " .. self.sub.level, 0.88, 0.88, 0.92)
+            end
+            if self.sub.role ~= "" then
+                GameTooltip:AddLine("Rolle: " .. self.sub.role, 0.88, 0.88, 0.92)
+            end
+            if self.sub.online then
+                GameTooltip:AddLine("Status: Online", 0.25, 0.90, 0.25)
+            else
+                GameTooltip:AddLine("Status: Offline", 0.65, 0.65, 0.65)
+            end
+            if self.sub.fromNote then
+                GameTooltip:AddLine("Zuordnung aus der Gildennotiz", 0.70, 0.85, 0.70)
+            end
+            GameTooltip:AddLine("Linksklick zum Anflüstern", 1, 0.85, 0.30)
+            GameTooltip:AddLine("Rechtsklick: Twinks zuklappen", 1, 0.85, 0.30)
+            GameTooltip:Show()
+            return
+        end
+
+        local r, g, b = ns:GetClassColor(item.class, nil, 1, 0.85, 0.30)
+        GameTooltip:AddLine(item.main, r, g, b)
 
         if item.isOnline then
             GameTooltip:AddLine("Status: Online als " .. item.onlineChar, 0.25, 0.90, 0.25)
@@ -295,10 +440,26 @@ local function GetOrCreateRow(index)
             GameTooltip:AddLine("Status: Offline", 0.65, 0.65, 0.65)
         end
 
+        if item.rank ~= "" then
+            GameTooltip:AddLine("Rang: " .. item.rank, 0.88, 0.88, 0.92)
+        end
+        if item.role ~= "" then
+            GameTooltip:AddLine("Rolle: " .. item.role, 0.88, 0.88, 0.92)
+        end
         GameTooltip:AddLine("Discord: " .. (item.discord ~= "" and item.discord or "-"), 0.62, 0.80, 1.0)
-        GameTooltip:AddLine("Twinks: " .. (#item.twinks > 0 and table.concat(item.twinks, ", ") or "-"), 0.88, 0.88, 0.92, true)
-        GameTooltip:AddLine("Aktualisiert: " .. FormatTimestamp(item.updatedAt), 0.65, 0.65, 0.70)
+        GameTooltip:AddLine("Twinks: " .. (#item.otherTwinks > 0 and table.concat(item.otherTwinks, ", ") or "-"), 0.88, 0.88, 0.92, true)
+        if item.noteTwinks and #item.noteTwinks > 0 then
+            GameTooltip:AddLine("Twinks aus Gildennotiz: " .. table.concat(item.noteTwinks, ", "), 0.70, 0.85, 0.70, true)
+        end
+        if item.updatedAt and item.updatedAt > 0 then
+            GameTooltip:AddLine("Aktualisiert: " .. FormatTimestamp(item.updatedAt), 0.65, 0.65, 0.70)
+        else
+            GameTooltip:AddLine("Kein Aeternum-Profil", 0.65, 0.65, 0.70)
+        end
         GameTooltip:AddLine("Linksklick zum Anflüstern", 1, 0.85, 0.30)
+        if #item.twinkList > 0 then
+            GameTooltip:AddLine("Rechtsklick: Twinks auf-/zuklappen", 1, 0.85, 0.30)
+        end
         GameTooltip:Show()
     end)
 
@@ -312,83 +473,255 @@ local function GetOrCreateRow(index)
     return row
 end
 
-local function CollectFilteredProfiles()
-    local results = {}
-    local onlineCount = 0
-
+local function BuildBaseItems()
     local profiles = (ns.Sync and type(ns.Sync.GetAllProfiles) == "function")
         and ns.Sync:GetAllProfiles()
         or {}
     if type(profiles) ~= "table" then
-        return results, 0
+        profiles = {}
     end
 
-    local onlineMembers = ns:GetOnlineGuildMembers()
-    local needle = LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$"))
+    local roster = ns:GetRoster()
+    local onlineMembers = roster.online
+    local guildClasses = roster.class
+    local guildRanks = roster.rank
+    local guildLevels = roster.level
+    local guildRoles = ns:GetGuildRoles()
 
+    local sortedProfiles = {}
     for profileId, entry in pairs(profiles) do
         if type(entry) == "table" and type(entry.main) == "string" and entry.main ~= "" then
-            local twinks = type(entry.twinks) == "table" and entry.twinks or { entry.main }
-            local discordStr = type(entry.discord) == "string" and entry.discord or ""
+            table.insert(sortedProfiles, {
+                id = profileId,
+                entry = entry,
+                updatedAt = tonumber(entry.updatedAt) or 0,
+            })
+        end
+    end
+    table.sort(sortedProfiles, function(a, b)
+        if a.updatedAt ~= b.updatedAt then
+            return a.updatedAt > b.updatedAt
+        end
+        return tostring(a.id) < tostring(b.id)
+    end)
 
-            local onlineChar = nil
-            if onlineMembers[entry.main] then
-                onlineChar = entry.main
-            else
-                for _, twinkName in ipairs(twinks) do
-                    if onlineMembers[twinkName] then
-                        onlineChar = twinkName
-                        break
+    local merged = {}
+    local byMain = {}
+    local byTwink = {}
+
+    local function AddTwinkIndex(profileId, name)
+        if byTwink[name] == nil then
+            byTwink[name] = profileId
+        end
+    end
+
+    for _, p in ipairs(sortedProfiles) do
+        local profileId = p.id
+        local entry = p.entry
+
+        local effMain = nil
+        local resolvedTwinks = {}
+        local seenTwink = {}
+
+        if roster.loaded then
+            effMain = ns:ResolveGuildMemberName(entry.main)
+            if effMain then
+                seenTwink[effMain] = true
+                table.insert(resolvedTwinks, effMain)
+            end
+            if type(entry.twinks) == "table" then
+                for _, rawName in ipairs(entry.twinks) do
+                    local resolved = ns:ResolveGuildMemberName(rawName)
+                    if resolved and not seenTwink[resolved] then
+                        seenTwink[resolved] = true
+                        table.insert(resolvedTwinks, resolved)
                     end
                 end
             end
-
-            local isOnline = onlineChar ~= nil
-            if not onlineOnly or isOnline then
-                local matchesSearch = true
-                if needle ~= "" then
-                    matchesSearch = (LowerUTF8(entry.main):find(needle, 1, true) ~= nil)
-                        or (discordStr ~= "" and LowerUTF8(discordStr):find(needle, 1, true) ~= nil)
-
-                    if not matchesSearch then
-                        for _, twinkName in ipairs(twinks) do
-                            if LowerUTF8(twinkName):find(needle, 1, true) ~= nil then
-                                matchesSearch = true
-                                break
-                            end
-                        end
+            if not effMain and #resolvedTwinks > 0 then
+                effMain = resolvedTwinks[1]
+            end
+        else
+            effMain = ns:StripRealm(entry.main)
+            if effMain ~= "" then
+                seenTwink[effMain] = true
+                table.insert(resolvedTwinks, effMain)
+            end
+            if type(entry.twinks) == "table" then
+                for _, rawName in ipairs(entry.twinks) do
+                    local clean = ns:StripRealm(rawName)
+                    if clean ~= "" and not seenTwink[clean] then
+                        seenTwink[clean] = true
+                        table.insert(resolvedTwinks, clean)
                     end
                 end
+            end
+        end
 
-                if matchesSearch then
-                    local otherTwinks = {}
-                    for _, twinkName in ipairs(twinks) do
-                        if twinkName ~= entry.main then
-                            table.insert(otherTwinks, twinkName)
-                        end
-                    end
-
-                    if isOnline then
-                        onlineCount = onlineCount + 1
-                    end
-
-                    table.insert(results, {
-                        id = profileId,
-                        main = entry.main,
-                        mainLower = LowerUTF8(entry.main),
-                        discord = discordStr,
-                        twinks = twinks,
-                        otherTwinks = otherTwinks,
-                        updatedAt = tonumber(entry.updatedAt) or 0,
-                        isOnline = isOnline,
-                        onlineChar = onlineChar,
-                    })
+        if effMain and effMain ~= "" and #resolvedTwinks > 0 and not byMain[effMain] then
+            local filteredTwinks = {}
+            for _, name in ipairs(resolvedTwinks) do
+                if name == effMain or (not byMain[name] and not byTwink[name]) then
+                    table.insert(filteredTwinks, name)
                 end
+            end
+            merged[profileId] = {
+                main = effMain,
+                twinks = filteredTwinks,
+                discord = entry.discord,
+                updatedAt = entry.updatedAt,
+                noteTwinks = {},
+            }
+            byMain[effMain] = profileId
+            for _, name in ipairs(filteredTwinks) do
+                AddTwinkIndex(profileId, name)
             end
         end
     end
 
-    table.sort(results, function(a, b)
+    local function FindProfileFor(name)
+        local profileId = byMain[name] or byTwink[name]
+        if profileId then
+            return profileId, merged[profileId]
+        end
+        return nil
+    end
+
+    local assignments = ns:GetNoteTwinkAssignments()
+    local twinkNames = {}
+    for twinkName in pairs(assignments) do
+        table.insert(twinkNames, twinkName)
+    end
+    table.sort(twinkNames)
+
+    for _, twinkName in ipairs(twinkNames) do
+        if not FindProfileFor(twinkName) then
+            local mainName = assignments[twinkName]
+            local profileId, entry = FindProfileFor(mainName)
+            if not entry then
+                profileId = "note:" .. mainName
+                entry = {
+                    main = mainName,
+                    twinks = { mainName },
+                    discord = "",
+                    updatedAt = 0,
+                    noteTwinks = {},
+                }
+                merged[profileId] = entry
+                byMain[mainName] = profileId
+                AddTwinkIndex(profileId, mainName)
+            end
+            table.insert(entry.twinks, twinkName)
+            table.insert(entry.noteTwinks, twinkName)
+            AddTwinkIndex(profileId, twinkName)
+        end
+    end
+
+    for _, memberName in ipairs(roster.names) do
+        if not FindProfileFor(memberName) then
+            local profileId = "roster:" .. memberName
+            merged[profileId] = {
+                main = memberName,
+                twinks = { memberName },
+                discord = "",
+                updatedAt = 0,
+                noteTwinks = {},
+            }
+            byMain[memberName] = profileId
+        end
+    end
+
+    local items = {}
+    local onlinePlayers = 0
+
+    for profileId, entry in pairs(merged) do
+        local twinks = entry.twinks
+        local discordStr = type(entry.discord) == "string" and entry.discord or ""
+
+        local onlineChar = nil
+        if onlineMembers[entry.main] then
+            onlineChar = entry.main
+        else
+            for _, twinkName in ipairs(twinks) do
+                if onlineMembers[twinkName] then
+                    onlineChar = twinkName
+                    break
+                end
+            end
+        end
+
+        local isOnline = onlineChar ~= nil
+        if isOnline then
+            onlinePlayers = onlinePlayers + 1
+        end
+
+        local otherTwinks = {}
+        for _, twinkName in ipairs(twinks) do
+            if twinkName ~= entry.main then
+                table.insert(otherTwinks, twinkName)
+            end
+        end
+
+        local fromNote = {}
+        for _, name in ipairs(entry.noteTwinks) do
+            fromNote[name] = true
+        end
+
+        local mainRole = guildRoles[entry.main] or ""
+        local searchParts = {
+            ns:LowerUTF8(entry.main),
+            ns:LowerUTF8(discordStr),
+            ns:LowerUTF8(mainRole),
+        }
+
+        local twinkList = {}
+        for _, name in ipairs(otherTwinks) do
+            local lower = ns:LowerUTF8(name)
+            searchParts[#searchParts + 1] = lower
+            local twinkRole = guildRoles[name]
+            if twinkRole then
+                searchParts[#searchParts + 1] = ns:LowerUTF8(twinkRole)
+            end
+            table.insert(twinkList, {
+                name = name,
+                class = guildClasses[name],
+                level = guildLevels[name],
+                role = twinkRole or "",
+                online = onlineMembers[name] == true,
+                fromNote = fromNote[name] == true,
+                lower = lower,
+            })
+        end
+
+        table.sort(twinkList, function(a, b)
+            if a.online ~= b.online then
+                return a.online
+            end
+            return a.lower < b.lower
+        end)
+
+        table.insert(items, {
+            id = profileId,
+            main = entry.main,
+            mainLower = searchParts[1],
+            searchText = table.concat(searchParts, "\001"),
+            discord = discordStr,
+            twinks = twinks,
+            otherTwinks = otherTwinks,
+            noteTwinks = entry.noteTwinks,
+            updatedAt = tonumber(entry.updatedAt) or 0,
+            isOnline = isOnline,
+            mainOnline = onlineMembers[entry.main] == true,
+            onlineChar = onlineChar,
+            class = guildClasses[entry.main] or (onlineChar and guildClasses[onlineChar]) or nil,
+            twinkList = twinkList,
+            rank = guildRanks[entry.main] or "",
+            level = guildLevels[entry.main],
+            role = mainRole,
+        })
+    end
+
+    table.sort(items, function(a, b)
         if a.isOnline ~= b.isOnline then
             return a.isOnline
         end
@@ -398,61 +731,248 @@ local function CollectFilteredProfiles()
         return tostring(a.id) < tostring(b.id)
     end)
 
-    return results, onlineCount
+    return items, onlinePlayers
 end
 
-local function RefreshList(resetScroll)
+local function GetBaseItems()
+    ns:GetRoster()
+    local key = (ns.rosterVersion or 0) .. ":" .. (ns.syncVersion or 0)
+    if baseItems and baseKey == key then
+        return baseItems, baseOnlinePlayers, key
+    end
+    baseItems, baseOnlinePlayers = BuildBaseItems()
+    baseKey = key
+    return baseItems, baseOnlinePlayers, key
+end
+
+local function UpdateMembersHeaderStat()
+    local items, onlinePlayers = GetBaseItems()
+    if ns.UI and type(ns.UI.SetHeaderStats) == "function" then
+        ns.UI:SetHeaderStats("members", string.format("Spieler: %d (%d online)", #items, onlinePlayers))
+    end
+end
+
+local function CollectFilteredProfiles()
+    local items, _, key = GetBaseItems()
+    local needle = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$"))
+    local results = {}
+    local ownLevel = ownRangeOnly and tonumber(UnitLevel and UnitLevel("player")) or nil
+
+    local function LevelMatches(item)
+        local function Check(level)
+            if type(level) ~= "number" then
+                return false
+            end
+            if maxLevelOnly and level < MAX_LEVEL then
+                return false
+            end
+            if ownLevel and math.abs(level - ownLevel) > RANGE_LEVELS then
+                return false
+            end
+            return true
+        end
+        if Check(item.level) then
+            return true
+        end
+        for _, twink in ipairs(item.twinkList) do
+            if Check(twink.level) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local levelFilter = maxLevelOnly or (ownRangeOnly and ownLevel ~= nil)
+    for _, item in ipairs(items) do
+        if (not onlineOnly or item.isOnline)
+            and (not twinksOnly or #item.twinkList > 0)
+            and (not levelFilter or LevelMatches(item))
+            and (needle == "" or item.searchText:find(needle, 1, true) ~= nil) then
+            results[#results + 1] = item
+        end
+    end
+
+    return results, #items, key
+end
+
+RefreshList = function(resetScroll)
     if not scrollFrame or not scrollChild then
         return
     end
 
-    local items, onlineCount = CollectFilteredProfiles()
+    UpdateMembersHeaderStat()
+    local items, totalPlayers, dataKey = CollectFilteredProfiles()
     local count = #items
+    local layout = ComputeLayout(currentAvailWidth)
 
-    for i = 1, count do
-        local item = items[i]
+    local renderKey = table.concat({
+        dataKey,
+        searchQuery or "",
+        onlineOnly and "1" or "0",
+        twinksOnly and "1" or "0",
+        maxLevelOnly and "1" or "0",
+        ownRangeOnly and "1" or "0",
+        ownRangeOnly and tostring(UnitLevel and UnitLevel("player")) or "",
+        tostring(expandedId),
+        layout.availWidth,
+    }, "|")
+
+    if not resetScroll and renderKey == lastRenderKey then
+        return
+    end
+    lastRenderKey = renderKey
+
+    UpdateHeaderLayout(layout)
+
+    local display = {}
+    for _, item in ipairs(items) do
+        local expanded = (expandedId ~= nil and item.id == expandedId and #item.twinkList > 0)
+        local headTwink = nil
+        if expanded then
+            headTwink = item.twinkList[1]
+        elseif item.twinkList[1] and item.twinkList[1].online then
+            headTwink = item.twinkList[1]
+        end
+        table.insert(display, { item = item, twink = headTwink, expanded = expanded })
+        if expanded then
+            for k = 2, #item.twinkList do
+                table.insert(display, { item = item, twink = item.twinkList[k], sub = true })
+            end
+        end
+    end
+
+    local function SetTwinkCells(row, twink)
+        if twink then
+            row.twinkDot:SetTexture(twink.online and "Interface\\FriendsFrame\\StatusIcon-Online"
+                or "Interface\\FriendsFrame\\StatusIcon-Offline")
+            row.twinkDot:Show()
+            row.twinkText:SetText(twink.name)
+            row.twinkText:SetTextColor(ns:GetClassColor(twink.class, nil, 0.90, 0.90, 0.92))
+            row.twinkText:SetAlpha(twink.online and 1 or 0.6)
+            row.twinkLevelText:SetText(twink.level and tostring(twink.level) or "-")
+            row.twinkLevelText:SetTextColor(0.85, 0.85, 0.88)
+            row.twinkLevelText:SetAlpha(twink.online and 1 or 0.6)
+        else
+            row.twinkLevelText:SetText("")
+            row.twinkLevelText:SetAlpha(1)
+            row.twinkDot:Hide()
+            row.twinkText:SetText("-")
+            row.twinkText:SetTextColor(0.50, 0.50, 0.54)
+            row.twinkText:SetAlpha(1)
+        end
+    end
+
+    for i, d in ipairs(display) do
+        local item = d.item
         local row = GetOrCreateRow(i)
+        ApplyRowLayout(row, layout)
+
         row.entry = item
+        row.sub = d.sub and d.twink or nil
 
-        if item.isOnline then
-            row.onlineDot:SetTexture("Interface\\FriendsFrame\\StatusIcon-Online")
-            row.mainText:SetTextColor(1, 0.94, 0.72)
+        if d.sub then
+            row.bg:SetVertexColor(0.10, 0.11, 0.17, 0.55)
+            row.onlineDot:Hide()
+            row.mainText:SetText("")
+            row.mainText:SetAlpha(1)
+            row.addonIcon:Hide()
+            row.addonHit:Hide()
+            row.addonChars = nil
+            row.levelText:SetText("")
+            row.rankText:SetText("")
+            row.roleText:SetText("")
+            row.discordText:SetText("")
+            row.countText:SetText("")
+            SetTwinkCells(row, d.twink)
         else
-            row.onlineDot:SetTexture("Interface\\FriendsFrame\\StatusIcon-Offline")
-            row.mainText:SetTextColor(0.82, 0.82, 0.86)
-        end
+            if i % 2 == 0 then
+                row.bg:SetVertexColor(0.14, 0.15, 0.19, 0.35)
+            else
+                row.bg:SetVertexColor(0.08, 0.09, 0.12, 0.20)
+            end
 
-        if item.isOnline and item.onlineChar and item.onlineChar ~= item.main then
-            row.mainText:SetText(string.format("%s |cff40d840(online: %s)|r", item.main, item.onlineChar))
-        else
+            local mainOnline = item.mainOnline == true
+            row.onlineDot:Show()
+            row.onlineDot:SetTexture(mainOnline and "Interface\\FriendsFrame\\StatusIcon-Online"
+                or "Interface\\FriendsFrame\\StatusIcon-Offline")
+            row.mainText:SetTextColor(ns:GetClassColor(item.class, nil, 0.90, 0.90, 0.92))
+            row.mainText:SetAlpha(mainOnline and 1 or 0.6)
             row.mainText:SetText(item.main)
-        end
 
-        if item.discord ~= "" then
-            row.discordText:SetText(TruncateUTF8(item.discord, 18))
-            row.discordText:SetTextColor(0.58, 0.76, 0.98)
-        else
-            row.discordText:SetText("-")
-            row.discordText:SetTextColor(0.50, 0.50, 0.54)
-        end
+            local chars = nil
+            if ns.Professions and type(ns.Professions.GetAddonLastSeen) == "function" then
+                local function Check(name)
+                    if ns.Professions:GetAddonLastSeen(name) then
+                        chars = chars or {}
+                        table.insert(chars, name)
+                    end
+                end
+                Check(item.main)
+                for _, name in ipairs(item.otherTwinks) do
+                    Check(name)
+                end
+            end
+            row.addonChars = chars
+            if chars then
+                row.addonIcon:Show()
+                row.addonHit:Show()
+            else
+                row.addonIcon:Hide()
+                row.addonHit:Hide()
+            end
 
-        if #item.otherTwinks > 0 then
-            row.twinksText:SetText(TruncateUTF8(table.concat(item.otherTwinks, ", "), 24))
-            row.twinksText:SetTextColor(0.76, 0.79, 0.85)
-        else
-            row.twinksText:SetText("-")
-            row.twinksText:SetTextColor(0.50, 0.50, 0.54)
+            row.levelText:SetText(item.level and tostring(item.level) or "-")
+            row.levelText:SetTextColor(0.85, 0.85, 0.88)
+
+            if item.rank ~= "" then
+                row.rankText:SetText(item.rank)
+                row.rankText:SetTextColor(0.85, 0.85, 0.88)
+            else
+                row.rankText:SetText("-")
+                row.rankText:SetTextColor(0.50, 0.50, 0.54)
+            end
+
+            if item.role ~= "" then
+                row.roleText:SetText(item.role)
+                row.roleText:SetTextColor(0.85, 0.85, 0.88)
+            else
+                row.roleText:SetText("-")
+                row.roleText:SetTextColor(0.50, 0.50, 0.54)
+            end
+
+            if item.discord ~= "" then
+                row.discordText:SetText(item.discord)
+                row.discordText:SetTextColor(0.58, 0.76, 0.98)
+            else
+                row.discordText:SetText("-")
+                row.discordText:SetTextColor(0.50, 0.50, 0.54)
+            end
+
+            local twinkCount = #item.twinkList
+            if twinkCount > 0 then
+                local marker = d.expanded and "[-]" or "[+]"
+                row.countText:SetText(string.format("%d %s", twinkCount, marker))
+                row.countText:SetTextColor(0.85, 0.88, 0.95)
+            else
+                row.countText:SetText("0")
+                row.countText:SetTextColor(0.50, 0.50, 0.54)
+            end
+
+            SetTwinkCells(row, d.twink)
         end
 
         row:Show()
     end
 
-    for i = count + 1, #rowPool do
+    for i = #display + 1, #rowPool do
         rowPool[i].entry = nil
+        rowPool[i].sub = nil
+        rowPool[i].addonChars = nil
+        rowPool[i].addonHit:Hide()
         rowPool[i]:Hide()
     end
 
-    scrollChild:SetHeight(math.max(1, count * ROW_HEIGHT))
+    scrollChild:SetHeight(math.max(1, #display * ROW_HEIGHT))
 
     if emptyText then
         if count == 0 then
@@ -463,8 +983,11 @@ local function RefreshList(resetScroll)
     end
 
     if statusText then
-        local noun = (count == 1) and "Profil" or "Profile"
-        statusText:SetText(string.format("%d %s angezeigt (%d online)", count, noun, onlineCount))
+        if count < totalPlayers then
+            statusText:SetText(string.format("%d von %d", count, totalPlayers))
+        else
+            statusText:SetText("")
+        end
     end
 
     if resetScroll then
@@ -497,33 +1020,34 @@ local function Build(parent)
     profilePanel = CreateFrame("Frame", nil, parent, panelTemplate)
     profilePanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
     profilePanel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, 0)
-    profilePanel:SetHeight(88)
+    profilePanel:SetHeight(98)
 
     if type(profilePanel.SetBackdrop) == "function" then
         profilePanel:SetBackdrop({
-            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            bgFile = "Interface\\Buttons\\WHITE8x8",
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true,
             tileSize = 16,
             edgeSize = 16,
             insets = { left = 4, right = 4, top = 4, bottom = 4 },
         })
-        profilePanel:SetBackdropColor(0.07, 0.08, 0.11, 0.90)
+        profilePanel:SetBackdropColor(0.07, 0.08, 0.11, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(profilePanel, 0.07, 0.08, 0.11)
         profilePanel:SetBackdropBorderColor(0.42, 0.42, 0.48, 0.90)
     end
 
-    local profileTitle = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    local profileTitle = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     profileTitle:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 10, -10)
     profileTitle:SetText("Mein Profil")
     profileTitle:SetTextColor(1, 0.85, 0.30)
 
-    local discordLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    discordLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 86, -10)
+    local discordLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    discordLabel:SetPoint("LEFT", profileTitle, "RIGHT", 16, 0)
     discordLabel:SetText("Discord:")
     discordLabel:SetTextColor(0.90, 0.90, 0.92)
 
     discordBox = CreateFrame("EditBox", "AeternumMembersDiscordBox", profilePanel, "InputBoxTemplate")
-    discordBox:SetSize(150, 20)
+    discordBox:SetSize(160, 22)
     discordBox:SetPoint("LEFT", discordLabel, "RIGHT", 8, 0)
     discordBox:SetAutoFocus(false)
     discordBox:SetMaxLetters(32)
@@ -545,7 +1069,7 @@ local function Build(parent)
         self:ClearFocus()
     end)
 
-    local saveBtn = CreateActionButton(profilePanel, 114, 20, "Speichern & Sync", true)
+    local saveBtn = CreateActionButton(profilePanel, 134, 22, "Speichern & Sync", true)
     saveBtn:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, -7)
     saveBtn:SetScript("OnClick", function()
         if discordBox then
@@ -554,19 +1078,13 @@ local function Build(parent)
         SaveDiscordChanges()
     end)
 
-    feedbackText = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    feedbackText = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     feedbackText:SetPoint("RIGHT", saveBtn, "LEFT", -8, 0)
     feedbackText:SetTextColor(0.35, 0.90, 0.35)
     feedbackText:SetText("")
 
-    mainLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    mainLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 10, -37)
-    mainLabel:SetWidth(365)
-    mainLabel:SetJustifyH("LEFT")
-    mainLabel:SetWordWrap(false)
-
-    setMainBtn = CreateActionButton(profilePanel, 152, 20, "Aktueller Char als Main", false)
-    setMainBtn:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, -34)
+    setMainBtn = CreateActionButton(profilePanel, 174, 22, "Aktueller Char als Main", false)
+    setMainBtn:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, -37)
     setMainBtn:SetScript("OnClick", function()
         if not ns.Sync then
             return
@@ -582,14 +1100,14 @@ local function Build(parent)
         ShowFeedback("Main aktualisiert")
     end)
 
-    twinksLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    twinksLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 10, -63)
-    twinksLabel:SetWidth(385)
-    twinksLabel:SetJustifyH("LEFT")
-    twinksLabel:SetWordWrap(false)
+    mainLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    mainLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 10, -40)
+    mainLabel:SetPoint("RIGHT", setMainBtn, "LEFT", -10, 0)
+    mainLabel:SetJustifyH("LEFT")
+    mainLabel:SetWordWrap(false)
 
-    local resetTwinksBtn = CreateActionButton(profilePanel, 132, 18, "Twinks zurücksetzen", false)
-    resetTwinksBtn:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, -60)
+    local resetTwinksBtn = CreateActionButton(profilePanel, 150, 22, "Twinks zurücksetzen", false)
+    resetTwinksBtn:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, -67)
     resetTwinksBtn:SetScript("OnClick", function()
         if not ns.Sync then
             return
@@ -620,22 +1138,28 @@ local function Build(parent)
         end
     end)
 
-    local controlsY = -96
+    twinksLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    twinksLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 10, -70)
+    twinksLabel:SetPoint("RIGHT", resetTwinksBtn, "LEFT", -10, 0)
+    twinksLabel:SetJustifyH("LEFT")
+    twinksLabel:SetWordWrap(false)
 
-    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    local controlsY = -106
+
+    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, controlsY - 5)
     searchLabel:SetText("Suche:")
     searchLabel:SetTextColor(0.90, 0.90, 0.92)
 
     local searchBox = CreateFrame("EditBox", "AeternumMembersSearchBox", parent, "InputBoxTemplate")
-    searchBox:SetSize(200, 22)
-    searchBox:SetPoint("LEFT", searchLabel, "RIGHT", 10, 0)
+    searchBox:SetSize(165, 24)
+    searchBox:SetPoint("LEFT", searchLabel, "RIGHT", 8, 0)
     searchBox:SetAutoFocus(false)
     searchBox:SetMaxLetters(50)
 
-    local searchPlaceholder = searchBox:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    local searchPlaceholder = searchBox:CreateFontString(nil, "ARTWORK", "GameFontDisable")
     searchPlaceholder:SetPoint("LEFT", searchBox, "LEFT", 4, 0)
-    searchPlaceholder:SetText("Name, Twink oder Discord...")
+    searchPlaceholder:SetText("Name, Discord, Rolle...")
 
     searchBox:SetScript("OnEditFocusGained", function()
         searchPlaceholder:Hide()
@@ -662,21 +1186,40 @@ local function Build(parent)
         self:ClearFocus()
     end)
 
-    local onlineCheck = CreateFrame("CheckButton", "AeternumMembersOnlineOnlyCheck", parent, "UICheckButtonTemplate")
-    onlineCheck:SetSize(24, 24)
-    onlineCheck:SetPoint("LEFT", searchBox, "RIGHT", 12, 0)
+    local function AddCheck(globalName, anchor, gap, text, filterKey, onClick)
+        local check = CreateFrame("CheckButton", globalName, parent, "UICheckButtonTemplate")
+        check:SetSize(24, 24)
+        check:SetPoint("LEFT", anchor, "RIGHT", gap, 0)
+        local label = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        label:SetPoint("LEFT", check, "RIGHT", 2, 0)
+        label:SetText(text)
+        label:SetTextColor(0.90, 0.90, 0.92)
+        local saved = ns:GetFilter("members", filterKey, false)
+        check:SetChecked(saved)
+        onClick(saved)
+        check:SetScript("OnClick", function(self)
+            local value = self:GetChecked() and true or false
+            ns:SetFilter("members", filterKey, value)
+            onClick(value)
+            RefreshList(true)
+        end)
+        return label
+    end
 
-    local onlineLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    onlineLabel:SetPoint("LEFT", onlineCheck, "RIGHT", 2, 0)
-    onlineLabel:SetText("Nur Online")
-    onlineLabel:SetTextColor(0.90, 0.90, 0.92)
-
-    onlineCheck:SetScript("OnClick", function(self)
-        onlineOnly = self:GetChecked() and true or false
-        RefreshList(true)
+    local onlineLabel = AddCheck("AeternumMembersOnlineOnlyCheck", searchBox, 10, "Nur Online", "online", function(v)
+        onlineOnly = v
+    end)
+    local twinkLabel = AddCheck("AeternumMembersTwinksOnlyCheck", onlineLabel, 8, "Mit Twinks", "twinks", function(v)
+        twinksOnly = v
+    end)
+    local maxLabel = AddCheck("AeternumMembersMaxLevelCheck", twinkLabel, 8, "Nur 60", "max60", function(v)
+        maxLevelOnly = v
+    end)
+    AddCheck("AeternumMembersOwnRangeCheck", maxLabel, 8, "Level ±4", "ownRange", function(v)
+        ownRangeOnly = v
     end)
 
-    statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, controlsY - 5)
     statusText:SetJustifyH("RIGHT")
     statusText:SetTextColor(0.75, 0.78, 0.82)
@@ -687,19 +1230,78 @@ local function Build(parent)
 
     if type(listPanel.SetBackdrop) == "function" then
         listPanel:SetBackdrop({
-            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            bgFile = "Interface\\Buttons\\WHITE8x8",
             edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
             tile = true,
             tileSize = 16,
             edgeSize = 16,
             insets = { left = 4, right = 4, top = 4, bottom = 4 },
         })
-        listPanel:SetBackdropColor(0.05, 0.05, 0.07, 0.85)
+        listPanel:SetBackdropColor(0.05, 0.05, 0.07, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(listPanel, 0.05, 0.05, 0.07)
         listPanel:SetBackdropBorderColor(0.40, 0.40, 0.45, 0.90)
     end
 
+    local HEADER_HEIGHT = 20
+    headerFrame = CreateFrame("Frame", nil, listPanel)
+    headerFrame:SetPoint("TOPLEFT", listPanel, "TOPLEFT", 6, -6)
+    headerFrame:SetPoint("TOPRIGHT", listPanel, "TOPRIGHT", -28, -6)
+    headerFrame:SetHeight(HEADER_HEIGHT)
+
+    local function HeaderText(text)
+        local fs = headerFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        fs:SetJustifyH("LEFT")
+        fs:SetWordWrap(false)
+        fs:SetText(text)
+        fs:SetTextColor(0.95, 0.78, 0.25)
+        return fs
+    end
+
+    local addonHeaderBtn = CreateFrame("Frame", nil, headerFrame)
+    addonHeaderBtn:SetSize(14, 14)
+    addonHeaderBtn:EnableMouse(true)
+    local addonHeaderIcon = addonHeaderBtn:CreateTexture(nil, "ARTWORK")
+    addonHeaderIcon:SetAllPoints(addonHeaderBtn)
+    addonHeaderIcon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
+    addonHeaderIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    addonHeaderIcon:SetAlpha(0.85)
+    addonHeaderBtn:SetScript("OnEnter", function(self)
+        if not GameTooltip then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine("Aeternum-Addon", 1, 0.85, 0.30)
+        GameTooltip:AddLine("Spieler (oder ein Twink) nutzt das Aeternum-Addon", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    addonHeaderBtn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+
+    headerCols = {
+        main = HeaderText("Main"),
+        addonBtn = addonHeaderBtn,
+        lvl = HeaderText("Lvl"),
+        rank = HeaderText("Rang"),
+        role = HeaderText("Rolle"),
+        discord = HeaderText("Discord"),
+        count = HeaderText("Twinks"),
+        twinkLvl = HeaderText("Lvl"),
+        twink = HeaderText("Twink"),
+    }
+
+    local headerLine = listPanel:CreateTexture(nil, "ARTWORK")
+    headerLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+    headerLine:SetVertexColor(0.35, 0.35, 0.40, 0.75)
+    headerLine:SetHeight(ns:PixelSize(headerLine))
+    headerLine:SetPoint("TOPLEFT", headerFrame, "BOTTOMLEFT", 0, -1)
+    headerLine:SetPoint("TOPRIGHT", headerFrame, "BOTTOMRIGHT", 0, -1)
+
     scrollFrame = CreateFrame("ScrollFrame", "AeternumMembersScrollFrame", listPanel, "UIPanelScrollFrameTemplate")
-    scrollFrame:SetPoint("TOPLEFT", listPanel, "TOPLEFT", 6, -6)
+    scrollFrame:SetPoint("TOPLEFT", listPanel, "TOPLEFT", 6, -6 - HEADER_HEIGHT - 3)
     scrollFrame:SetPoint("BOTTOMRIGHT", listPanel, "BOTTOMRIGHT", -28, 6)
     scrollFrame:EnableMouseWheel(true)
     scrollFrame:SetScript("OnMouseWheel", function(self, delta)
@@ -715,17 +1317,26 @@ local function Build(parent)
     end)
 
     scrollChild = CreateFrame("Frame", nil, scrollFrame)
-    scrollChild:SetSize(ROW_WIDTH, 1)
+    scrollChild:SetSize(currentAvailWidth, 1)
     scrollFrame:SetScrollChild(scrollChild)
+    scrollFrame:SetScript("OnSizeChanged", function(_, width)
+        if width and width > 0 then
+            local rounded = math.floor(width + 0.5)
+            scrollChild:SetWidth(rounded)
+            if rounded ~= currentAvailWidth then
+                currentAvailWidth = rounded
+                RefreshList(false)
+            end
+        end
+    end)
 
     emptyText = listPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
     emptyText:SetPoint("CENTER", listPanel, "CENTER", -10, 0)
-    emptyText:SetText("Keine passenden Profile gefunden.")
+    emptyText:SetText("Keine passenden Spieler gefunden.")
     emptyText:Hide()
 
-    local rosterFrame = CreateFrame("Frame", nil, parent)
-    rosterFrame:RegisterEvent("GUILD_ROSTER_UPDATE")
-    rosterFrame:SetScript("OnEvent", function()
+    ns:RegisterRosterListener(function()
+        UpdateMembersHeaderStat()
         if rootFrame and rootFrame:IsVisible() then
             RefreshList(false)
         end
@@ -733,6 +1344,7 @@ local function Build(parent)
 
     if type(ns.RegisterSyncListener) == "function" then
         ns:RegisterSyncListener(function()
+            UpdateMembersHeaderStat()
             if rootFrame and rootFrame:IsVisible() then
                 RefreshOwnProfileUI(false)
                 RefreshList(false)
@@ -747,6 +1359,13 @@ end
 local function OnShow()
     ns:RequestGuildRoster()
     RefreshOwnProfileUI(false)
+    if scrollFrame then
+        local w = math.floor((scrollFrame:GetWidth() or 0) + 0.5)
+        if w > 0 then
+            currentAvailWidth = w
+            scrollChild:SetWidth(w)
+        end
+    end
     RefreshList(false)
 end
 
