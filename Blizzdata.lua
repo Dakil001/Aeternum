@@ -1,0 +1,145 @@
+-- Automatisch generiert vom WoW-Bridge Analytics-Hub (nicht manuell bearbeiten)
+local _, ns = ...
+
+ns.BlizzData = {
+    generatedAt = 1797359418,
+    raids = {
+        {
+            id = 62035,
+            name = "Tiefengrabhügel",
+            size = 10,
+            bosses = {
+                {
+                    id = 230806,
+                    name = "Frostheuler",
+                    totalKills = 10,
+                    players = {
+                        { name = "Bouncy Burst", class = "WARLOCK", kills = 1 },
+                        { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
+                        { name = "Kaevra Stormhammer", class = "PALADIN", kills = 1 },
+                        { name = "Kane Jacobs", class = "WARLOCK", kills = 1 },
+                        { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
+                        { name = "Rauche Haze", class = "WARRIOR", kills = 1 },
+                        { name = "Sacred Void", class = "PRIEST", kills = 1 },
+                        { name = "Schockbert Mcfizzle", class = "SHAMAN", kills = 1 },
+                        { name = "Wilde Wilmaballern", class = "WARRIOR", kills = 1 },
+                        { name = "Zosch Gdq", class = "HUNTER", kills = 1 },
+                    },
+                },
+                {
+                    id = 230801,
+                    name = "Ältester Tangleclaw",
+                    totalKills = 9,
+                    players = {
+                        { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
+                        { name = "Kaevra Stormhammer", class = "PALADIN", kills = 1 },
+                        { name = "Kane Jacobs", class = "WARLOCK", kills = 1 },
+                        { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
+                        { name = "Rauche Haze", class = "WARRIOR", kills = 1 },
+                        { name = "Sacred Void", class = "PRIEST", kills = 1 },
+                        { name = "Schockbert Mcfizzle", class = "SHAMAN", kills = 1 },
+                        { name = "Wilde Wilmaballern", class = "WARRIOR", kills = 1 },
+                        { name = "Zosch Gdq", class = "HUNTER", kills = 1 },
+                    },
+                },
+                {
+                    id = 230802,
+                    name = "Khalith die Schreckensspinnerin",
+                    totalKills = 1,
+                    players = {
+                        { name = "Bouncy Burst", class = "WARLOCK", kills = 1 },
+                    },
+                },
+                {
+                    id = 230803,
+                    name = "Amethrax",
+                    totalKills = 7,
+                    players = {
+                        { name = "Bouncy Burst", class = "WARLOCK", kills = 1 },
+                        { name = "Kaevra Stormhammer", class = "PALADIN", kills = 1 },
+                        { name = "Kane Jacobs", class = "WARLOCK", kills = 1 },
+                        { name = "Meaty Owllegs", class = "DRUID", kills = 1 },
+                        { name = "Sacred Void", class = "PRIEST", kills = 1 },
+                        { name = "Schockbert Mcfizzle", class = "SHAMAN", kills = 1 },
+                        { name = "Wilde Wilmaballern", class = "WARRIOR", kills = 1 },
+                    },
+                },
+            },
+        },
+        {
+            id = 62034,
+            name = "Hyjalgipfel",
+            size = 20,
+            bosses = {
+                {
+                    id = 230812,
+                    name = "Bandalar",
+                    totalKills = 3,
+                    players = {
+                        { name = "Bouncy Burst", class = "WARLOCK", kills = 1 },
+                        { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
+                        { name = "Zosch Gdq", class = "HUNTER", kills = 1 },
+                    },
+                },
+                {
+                    id = 230813,
+                    name = "Urtum des Verfalls",
+                    totalKills = 3,
+                    players = {
+                        { name = "Bouncy Burst", class = "WARLOCK", kills = 1 },
+                        { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
+                        { name = "Zosch Gdq", class = "HUNTER", kills = 1 },
+                    },
+                },
+                {
+                    id = 230814,
+                    name = "Zeitverlorenes Bataillon",
+                    totalKills = 2,
+                    players = {
+                        { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
+                        { name = "Zosch Gdq", class = "HUNTER", kills = 1 },
+                    },
+                },
+                {
+                    id = 230815,
+                    name = "Sylvestris Dusksong",
+                    totalKills = 2,
+                    players = {
+                        { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1 },
+                        { name = "Zosch Gdq", class = "HUNTER", kills = 1 },
+                    },
+                },
+                {
+                    id = 230816,
+                    name = "Alter Finsterlauerer",
+                    totalKills = 1,
+                    players = {
+                        { name = "Bouncy Burst", class = "WARLOCK", kills = 1 },
+                    },
+                },
+            },
+        },
+        {
+            id = 684,
+            name = "Onyxias Hort",
+            size = 40,
+            bosses = {
+                {
+                    id = 1098,
+                    name = "Onyxia",
+                    totalKills = 8,
+                    players = {
+                        { name = "Antonidron Ferumbron", class = "MAGE", kills = 1, lastKill = 1796863663 },
+                        { name = "Baldina Goddot", class = "WARLOCK", kills = 1, lastKill = 1797020625 },
+                        { name = "Belladona Black", class = "WARLOCK", kills = 1, lastKill = 1797156513 },
+                        { name = "Bouncy Burst", class = "WARLOCK", kills = 1, lastKill = 1796936055 },
+                        { name = "Heroias Stormbringer", class = "SHAMAN", kills = 1, lastKill = 1797177972 },
+                        { name = "Kane Jacobs", class = "WARLOCK", kills = 1, lastKill = 1797274727 },
+                        { name = "Sacred Void", class = "PRIEST", kills = 1, lastKill = 1797262723 },
+                        { name = "Wilde Wilmaballern", class = "WARRIOR", kills = 1, lastKill = 1797262723 },
+                    },
+                },
+            },
+        },
+    },
+}

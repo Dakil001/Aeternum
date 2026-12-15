@@ -8,6 +8,7 @@ on:
       - 'v*'
     paths:
       - 'Data.lua'
+      - 'Blizzdata.lua'
 
 permissions:
   contents: write
@@ -25,7 +26,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Guard Data.lua-only push on main
+      - name: Guard data-only push on main
         id: guard
         if: github.ref == 'refs/heads/main'
         shell: bash
@@ -43,11 +44,22 @@ jobs:
           echo "Changed files:"
           echo "$CHANGED_FILES"
 
-          if [[ "$CHANGED_FILES" == "Data.lua" && -f "Data.lua" ]]; then
-            echo "Only Data.lua changed; proceeding with CalVer auto-tag and release."
+          DATA_ONLY=true
+          FILE_COUNT=0
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            FILE_COUNT=$((FILE_COUNT + 1))
+            if [[ "$file" != "Data.lua" && "$file" != "Blizzdata.lua" ]] || [[ ! -f "$file" ]]; then
+              DATA_ONLY=false
+              break
+            fi
+          done <<< "$CHANGED_FILES"
+
+          if [[ "$DATA_ONLY" == "true" && "$FILE_COUNT" -gt 0 ]]; then
+            echo "Only allowed data files changed; proceeding with CalVer auto-tag and release."
             echo "should_release=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Non-Data.lua changes detected; skipping auto-tag and release."
+            echo "Non-data changes detected; skipping auto-tag and release."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
           fi
 

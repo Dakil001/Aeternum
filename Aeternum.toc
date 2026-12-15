@@ -12,6 +12,7 @@ Roster.lua
 Sync.lua
 Professions.lua
 Data.lua
+Blizzdata.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua
