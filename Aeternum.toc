@@ -3,7 +3,7 @@
 ## Notes: Gilden-Tools für Ordo Aeternum (WoW: Forever)
 ## Author: Ordo Aeternum
 ## Version: @project-version@
-## IconTexture: Interface\Icons\INV_Misc_Book_09
+## IconTexture: Interface\AddOns\Aeternum\Media\Logo.tga
 ## X-Curse-Project-ID: 1872361
 ## SavedVariables: AeternumDB
 
@@ -17,5 +17,6 @@ UI\MinimapButton.lua
 Modules\Info.lua
 Modules\Crafters.lua
 Modules\Members.lua
+Modules\Statistics.lua
 Modules\Achievements.lua
 Modules\Settings.lua

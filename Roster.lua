@@ -53,6 +53,7 @@ local function Build()
         class = {},
         classLocal = {},
         rank = {},
+        rankIndex = {},
         level = {},
         note = {},
         lowerMap = {},
@@ -70,7 +71,7 @@ local function Build()
     local sig = {}
 
     for i = 1, numMembers do
-        local fullName, rank, _, level, localizedClass, _, note, _, isOnline, _, classToken,
+        local fullName, rank, rankIndex, level, localizedClass, _, note, _, isOnline, _, classToken,
             _, _, _, _, _, guid = GetGuildRosterInfo(i)
         if type(fullName) == "string" and fullName ~= "" then
             local short = ns:StripRealm(fullName)
@@ -100,6 +101,9 @@ local function Build()
                 end
                 if type(rank) == "string" and rank ~= "" then
                     s.rank[short] = rank
+                    if type(rankIndex) == "number" then
+                        s.rankIndex[short] = rankIndex
+                    end
                 end
                 if type(level) == "number" and level > 0 then
                     s.level[short] = level

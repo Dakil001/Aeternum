@@ -44,10 +44,10 @@ function ns.UI:ApplyOpacity()
         entry.frame:SetBackdropColor(entry.r, entry.g, entry.b, a)
     end
     if self.headerBg then
-        self.headerBg:SetVertexColor(0.17, 0.15, 0.09, a)
+        self.headerBg:SetVertexColor(0.11, 0.13, 0.13, a)
     end
     if self.tabStripBg then
-        self.tabStripBg:SetVertexColor(0.16, 0.14, 0.08, a)
+        self.tabStripBg:SetVertexColor(0.11, 0.13, 0.13, a)
     end
 end
 
@@ -65,7 +65,7 @@ function ns.UI:ShowAddonTooltip(owner, chars)
     end
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     GameTooltip:ClearLines()
-    GameTooltip:AddLine("Aeternum-Addon", 1, 0.85, 0.30)
+    GameTooltip:AddLine("Aeternum-Addon", 0.72, 0.77, 0.63)
     local ownName = type(ns.GetOwnName) == "function" and ns:GetOwnName() or ""
     for _, name in ipairs(chars) do
         local version, seenAt = ns.Sync:GetAddonVersion(name)
@@ -97,6 +97,249 @@ function ns.UI:HideAddonTooltip()
     if GameTooltip then
         GameTooltip:Hide()
     end
+end
+
+-- Sortierbare Spaltenüberschrift: unsichtbarer Button über dem Text, Pfeil zeigt Richtung
+function ns.UI:AttachSortButton(headerFrame, fs, onClick)
+    local btn = CreateFrame("Button", nil, headerFrame)
+    btn:SetPoint("TOPLEFT", fs, "TOPLEFT", -2, 4)
+    btn:SetPoint("BOTTOMRIGHT", fs, "BOTTOMRIGHT", 2, -4)
+    btn:RegisterForClicks("LeftButtonUp")
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture("Interface\\Buttons\\WHITE8x8")
+    hl:SetVertexColor(1, 1, 1, 0.08)
+    hl:SetAllPoints(btn)
+    btn:SetScript("OnClick", onClick)
+    return btn
+end
+
+function ns.UI:ApplySortLabel(fs, base, active, ascending)
+    if not fs then
+        return
+    end
+    if active then
+        fs:SetText(base .. (ascending and " ^" or " v"))
+        fs:SetTextColor(0.93, 0.94, 0.89)
+    else
+        fs:SetText(base)
+        fs:SetTextColor(0.66, 0.70, 0.58)
+    end
+end
+
+-- Allgemeines Auswahlfeld: "Alle" (nil) oder eine Option. getOptions() liefert eine Liste
+-- { key = ..., label = ..., r = , g = , b = , icon = } (ohne "Alle"); allLabel steht bei "Alle"
+function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onChange)
+    local WHITE = "Interface\\Buttons\\WHITE8x8"
+    local value = initial
+    local dd = CreateFrame("Button", nil, parent)
+    dd:SetSize(width, 24)
+    dd:RegisterForClicks("LeftButtonUp")
+
+    local bg = dd:CreateTexture(nil, "BACKGROUND")
+    bg:SetTexture(WHITE)
+    bg:SetVertexColor(0.09, 0.11, 0.10, 1)
+    bg:SetAllPoints(dd)
+    local function Edge()
+        local t = dd:CreateTexture(nil, "BORDER")
+        t:SetTexture(WHITE)
+        t:SetVertexColor(0.29, 0.33, 0.31, 1)
+        return t
+    end
+    local et, eb, el, er = Edge(), Edge(), Edge(), Edge()
+    local px = ns:PixelSize(et)
+    ns:PixelSize(eb); ns:PixelSize(el); ns:PixelSize(er)
+    et:SetHeight(px); et:SetPoint("TOPLEFT"); et:SetPoint("TOPRIGHT")
+    eb:SetHeight(px); eb:SetPoint("BOTTOMLEFT"); eb:SetPoint("BOTTOMRIGHT")
+    el:SetWidth(px); el:SetPoint("TOPLEFT"); el:SetPoint("BOTTOMLEFT")
+    er:SetWidth(px); er:SetPoint("TOPRIGHT"); er:SetPoint("BOTTOMRIGHT")
+    local hl = dd:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE)
+    hl:SetVertexColor(1, 1, 1, 0.08)
+    hl:SetAllPoints(dd)
+
+    local label = dd:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    local ddIcon = dd:CreateTexture(nil, "ARTWORK")
+    ddIcon:SetSize(16, 16)
+    ddIcon:SetPoint("LEFT", dd, "LEFT", 6, 0)
+    ddIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    ddIcon:Hide()
+    label:SetPoint("LEFT", dd, "LEFT", 8, 0)
+    label:SetPoint("RIGHT", dd, "RIGHT", -22, 0)
+    label:SetJustifyH("LEFT")
+    label:SetWordWrap(false)
+    local arrow = dd:CreateTexture(nil, "ARTWORK")
+    arrow:SetTexture("Interface\\Buttons\\UI-ScrollBar-ScrollDownButton-Up")
+    arrow:SetSize(18, 18)
+    arrow:SetPoint("RIGHT", dd, "RIGHT", -2, -1)
+
+    local function Refresh()
+        local text, r, g, b = allLabel, 0.87, 0.89, 0.83
+        local icon
+        if value then
+            text = value
+            for _, opt in ipairs(getOptions()) do
+                if opt.key == value then
+                    text = opt.label
+                    icon = opt.icon
+                    r, g, b = opt.r or r, opt.g or g, opt.b or b
+                    break
+                end
+            end
+        end
+        label:ClearAllPoints()
+        if icon then
+            ddIcon:SetTexture(icon)
+            ddIcon:Show()
+            label:SetPoint("LEFT", dd, "LEFT", 26, 0)
+        else
+            ddIcon:Hide()
+            label:SetPoint("LEFT", dd, "LEFT", 8, 0)
+        end
+        label:SetPoint("RIGHT", dd, "RIGHT", -22, 0)
+        label:SetText(text)
+        label:SetTextColor(r, g, b)
+    end
+    Refresh()
+
+    local popup, catcher
+    local items = {}
+    local function Close()
+        if popup then popup:Hide() end
+        if catcher then catcher:Hide() end
+    end
+    local function Select(key)
+        value = key
+        Refresh()
+        Close()
+        if type(onChange) == "function" then
+            onChange(key)
+        end
+    end
+
+    local function Open()
+        if not catcher then
+            catcher = CreateFrame("Button", nil, UIParent)
+            catcher:SetAllPoints(UIParent)
+            catcher:SetFrameStrata("DIALOG")
+            catcher:SetFrameLevel(50)
+            catcher:SetScript("OnClick", Close)
+            popup = CreateFrame("Frame", nil, UIParent)
+            popup:SetFrameStrata("DIALOG")
+            popup:SetFrameLevel(60)
+            popup:SetClampedToScreen(true)
+            popup:EnableMouse(true)
+            local pbg = popup:CreateTexture(nil, "BACKGROUND")
+            pbg:SetTexture(WHITE)
+            pbg:SetVertexColor(0.09, 0.11, 0.10, 1)
+            pbg:SetAllPoints(popup)
+            local function PEdge()
+                local t = popup:CreateTexture(nil, "BORDER")
+                t:SetTexture(WHITE)
+                t:SetVertexColor(0.49, 0.54, 0.47, 1)
+                return t
+            end
+            local a, b2, c, d = PEdge(), PEdge(), PEdge(), PEdge()
+            local p2 = ns:PixelSize(a)
+            ns:PixelSize(b2); ns:PixelSize(c); ns:PixelSize(d)
+            a:SetHeight(p2); a:SetPoint("TOPLEFT"); a:SetPoint("TOPRIGHT")
+            b2:SetHeight(p2); b2:SetPoint("BOTTOMLEFT"); b2:SetPoint("BOTTOMRIGHT")
+            c:SetWidth(p2); c:SetPoint("TOPLEFT"); c:SetPoint("BOTTOMLEFT")
+            d:SetWidth(p2); d:SetPoint("TOPRIGHT"); d:SetPoint("BOTTOMRIGHT")
+            dd:HookScript("OnHide", Close)
+        end
+
+        local list = {}
+        local seen = {}
+        for _, opt in ipairs(getOptions()) do
+            seen[opt.key] = true
+            list[#list + 1] = opt
+        end
+        if value and not seen[value] then
+            list[#list + 1] = { key = value, label = value }
+        end
+        table.insert(list, 1, { key = nil, label = allLabel })
+
+        for i, entry in ipairs(list) do
+            local item = items[i]
+            if not item then
+                item = CreateFrame("Button", nil, popup)
+                item:SetHeight(20)
+                local ihl = item:CreateTexture(nil, "HIGHLIGHT")
+                ihl:SetTexture(WHITE)
+                ihl:SetVertexColor(0.66, 0.70, 0.58, 0.18)
+                ihl:SetAllPoints(item)
+                item.icon = item:CreateTexture(nil, "ARTWORK")
+                item.icon:SetSize(16, 16)
+                item.icon:SetPoint("LEFT", item, "LEFT", 6, 0)
+                item.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                item.text = item:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+                item:SetScript("OnClick", function(self)
+                    Select(self.key)
+                end)
+                items[i] = item
+            end
+            item.key = entry.key
+            item:SetWidth(width - 2)
+            item:ClearAllPoints()
+            item:SetPoint("TOPLEFT", popup, "TOPLEFT", 1, -1 - (i - 1) * 20)
+            item.text:ClearAllPoints()
+            if entry.icon then
+                item.icon:SetTexture(entry.icon)
+                item.icon:Show()
+                item.text:SetPoint("LEFT", item, "LEFT", 26, 0)
+            else
+                item.icon:Hide()
+                item.text:SetPoint("LEFT", item, "LEFT", 8, 0)
+            end
+            item.text:SetText(entry.label)
+            item.text:SetTextColor(entry.r or 0.87, entry.g or 0.89, entry.b or 0.83)
+            item:Show()
+        end
+        for i = #list + 1, #items do
+            items[i]:Hide()
+        end
+
+        popup:SetSize(width, #list * 20 + 2)
+        popup:ClearAllPoints()
+        popup:SetPoint("TOPLEFT", dd, "BOTTOMLEFT", 0, -1)
+        catcher:Show()
+        popup:Show()
+    end
+
+    dd:SetScript("OnClick", function()
+        if popup and popup:IsShown() then
+            Close()
+        else
+            Open()
+        end
+    end)
+
+    dd.SetValue = function(_, key)
+        value = key
+        Refresh()
+    end
+    dd.Refresh = Refresh
+    return dd
+end
+
+-- Klassen der Gilde als Auswahlfeld
+function ns.UI:CreateClassDropdown(parent, width, initial, onChange)
+    local function Options()
+        local roster = ns:GetRoster()
+        local list, seen = {}, {}
+        for name, token in pairs(roster.class) do
+            if not seen[token] then
+                seen[token] = true
+                local r, g, b = ns:GetClassColor(token, nil, 0.87, 0.89, 0.83)
+                list[#list + 1] = { key = token, label = roster.classLocal[name] or token, r = r, g = g, b = b }
+            end
+        end
+        table.sort(list, function(x, y)
+            return ns:LowerUTF8(x.label) < ns:LowerUTF8(y.label)
+        end)
+        return list
+    end
+    return ns.UI:CreateDropdown(parent, width, "Alle Klassen", initial, Options, onChange)
 end
 
 local function EnsureSpecialFrame()
@@ -170,7 +413,7 @@ end
 local function CreateDivider(parent, anchorPoint, x1, y1, anchorPoint2, x2, y2)
     local line = parent:CreateTexture(nil, "ARTWORK")
     line:SetTexture("Interface\\Buttons\\WHITE8x8")
-    line:SetVertexColor(0.35, 0.35, 0.40, 0.75)
+    line:SetVertexColor(0.29, 0.33, 0.31, 0.75)
     line:SetHeight(ns:PixelSize(line))
     line:SetPoint(anchorPoint, parent, anchorPoint, x1, y1)
     line:SetPoint(anchorPoint2, parent, anchorPoint2, x2, y2)
@@ -178,26 +421,26 @@ local function CreateDivider(parent, anchorPoint, x1, y1, anchorPoint2, x2, y2)
 end
 
 local function StyleTabButton(btn, isActive)
+    -- Tab-Optik: keine Kastenrahmen; aktiver Tab heller mit deutlichem Strich unten
+    btn.topBorder:SetVertexColor(0, 0, 0, 0)
+    btn.leftBorder:SetVertexColor(0, 0, 0, 0)
+    btn.rightBorder:SetVertexColor(0, 0, 0, 0)
     if isActive then
-        btn.bg:SetVertexColor(0.24, 0.20, 0.10, 1)
-        btn.topBorder:SetVertexColor(0.95, 0.78, 0.25, 1)
-        btn.bottomBorder:SetVertexColor(0.95, 0.78, 0.25, 1)
-        btn.leftBorder:SetVertexColor(0.95, 0.78, 0.25, 1)
-        btn.rightBorder:SetVertexColor(0.95, 0.78, 0.25, 1)
-        btn.label:SetTextColor(1, 0.85, 0.30)
+        btn.bg:SetVertexColor(0.30, 0.34, 0.31, 1)
+        btn.bottomBorder:SetHeight(3)
+        btn.bottomBorder:SetVertexColor(0.66, 0.70, 0.58, 1)
+        btn.label:SetTextColor(0.93, 0.94, 0.89)
     else
-        btn.bg:SetVertexColor(0.12, 0.13, 0.17, 1)
-        btn.topBorder:SetVertexColor(0.35, 0.37, 0.42, 1)
-        btn.bottomBorder:SetVertexColor(0.35, 0.37, 0.42, 1)
-        btn.leftBorder:SetVertexColor(0.35, 0.37, 0.42, 1)
-        btn.rightBorder:SetVertexColor(0.35, 0.37, 0.42, 1)
-        btn.label:SetTextColor(0.78, 0.78, 0.80)
+        btn.bg:SetVertexColor(0.14, 0.17, 0.16, 1)
+        btn.bottomBorder:SetHeight(3)
+        btn.bottomBorder:SetVertexColor(0, 0, 0, 0)
+        btn.label:SetTextColor(0.64, 0.67, 0.60)
     end
 end
 
 local function CreateTabButton(parent, mod)
     local btn = CreateFrame("Button", nil, parent)
-    btn:SetHeight(26)
+    btn:SetHeight(28)
 
     btn.bg = btn:CreateTexture(nil, "BACKGROUND")
     btn.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
@@ -322,14 +565,38 @@ function ns.UI:InitMainFrame()
     if type(mainFrame.SetBackdrop) == "function" then
         mainFrame:SetBackdrop({
             bgFile = "Interface\\Buttons\\WHITE8x8",
-            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
             tile = true,
             tileSize = 32,
-            edgeSize = 32,
-            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+            insets = { left = 0, right = 0, top = 0, bottom = 0 },
         })
-        mainFrame:SetBackdropColor(0.08, 0.09, 0.12, ns.UI:GetOpacity())
-        ns.UI:RegisterBackdrop(mainFrame, 0.08, 0.09, 0.12)
+        mainFrame:SetBackdropColor(0.19, 0.23, 0.22, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(mainFrame, 0.19, 0.23, 0.22)
+    end
+
+    -- Äußerer Rahmen als vier Linien-Texturen statt Backdrop-Kante: ohne Pixel-Snapping,
+    -- damit er beim Verschieben nicht flackert oder verschwindet
+    do
+        local function EdgeLine()
+            local t = mainFrame:CreateTexture(nil, "OVERLAY", nil, 7)
+            t:SetTexture("Interface\\Buttons\\WHITE8x8")
+            t:SetVertexColor(0.49, 0.54, 0.47, 1)
+            return t
+        end
+        local top, bottom, left, right = EdgeLine(), EdgeLine(), EdgeLine(), EdgeLine()
+        local px = ns:PixelSize(top)
+        ns:PixelSize(bottom); ns:PixelSize(left); ns:PixelSize(right)
+        top:SetHeight(px)
+        top:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 0, 0)
+        top:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", 0, 0)
+        bottom:SetHeight(px)
+        bottom:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 0, 0)
+        bottom:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", 0, 0)
+        left:SetWidth(px)
+        left:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 0, 0)
+        left:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 0, 0)
+        right:SetWidth(px)
+        right:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", 0, 0)
+        right:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", 0, 0)
     end
 
     ApplySavedSize()
@@ -354,37 +621,54 @@ function ns.UI:InitMainFrame()
     local headerBg = header:CreateTexture(nil, "BACKGROUND")
     headerBg:SetAllPoints(header)
     headerBg:SetTexture("Interface\\Buttons\\WHITE8x8")
-    headerBg:SetVertexColor(0.17, 0.15, 0.09, ns.UI:GetOpacity())
+    headerBg:SetVertexColor(0.11, 0.13, 0.13, ns.UI:GetOpacity())
     ns.UI.headerBg = headerBg
 
     local headerLine = header:CreateTexture(nil, "BORDER")
     headerLine:SetTexture("Interface\\Buttons\\WHITE8x8")
-    headerLine:SetVertexColor(1, 0.85, 0.30, 0.55)
+    headerLine:SetVertexColor(0.72, 0.77, 0.63, 0.55)
     headerLine:SetHeight(ns:PixelSize(headerLine))
     headerLine:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 0, 0)
     headerLine:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
 
     local titleIcon = header:CreateTexture(nil, "ARTWORK")
-    titleIcon:SetSize(24, 24)
+    titleIcon:SetSize(26, 26)
     titleIcon:SetPoint("LEFT", header, "LEFT", 8, 0)
-    titleIcon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
-    titleIcon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    titleIcon:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Logo.tga")
 
     local titleText = header:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     titleText:SetPoint("LEFT", titleIcon, "RIGHT", 8, 0)
-    titleText:SetText("Aeternum – " .. ns.GUILD_NAME)
-    titleText:SetTextColor(1, 0.85, 0.30)
+    titleText:SetText("Aeternum")
+    do
+        -- fett (Outline) und einen Tick größer als vorher
+        local fontPath = titleText:GetFont()
+        if fontPath then
+            titleText:SetFont(fontPath, 18, "OUTLINE")
+        end
+    end
+    titleText:SetTextColor(0.93, 0.94, 0.89)
+
+    local guildText = header:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    guildText:SetPoint("BOTTOMLEFT", titleText, "BOTTOMRIGHT", 5, 1)
+    guildText:SetText("– " .. ns.GUILD_NAME)
+    do
+        local fontPath = guildText:GetFont()
+        if fontPath then
+            guildText:SetFont(fontPath, 14, "")
+        end
+    end
+    guildText:SetTextColor(0.66, 0.70, 0.58)
 
     local versionText = header:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    versionText:SetPoint("BOTTOMLEFT", titleText, "BOTTOMRIGHT", 6, 1)
-    versionText:SetTextColor(0.75, 0.68, 0.45)
+    versionText:SetPoint("BOTTOMLEFT", guildText, "BOTTOMRIGHT", 6, 0)
+    versionText:SetTextColor(0.55, 0.59, 0.50)
     local ver = ns:GetVersion()
     versionText:SetText(ver ~= "" and ver or "dev")
 
     statsText = header:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     statsText:SetPoint("RIGHT", header, "RIGHT", -38, 0)
     statsText:SetJustifyH("RIGHT")
-    statsText:SetTextColor(0.90, 0.88, 0.80)
+    statsText:SetTextColor(0.87, 0.89, 0.83)
 
     local closeBtn = CreateFrame("Button", nil, mainFrame, "UIPanelCloseButton")
     closeBtn:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -8, -10)
@@ -395,12 +679,12 @@ function ns.UI:InitMainFrame()
     tabStrip:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 12, -44)
     tabStrip:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -12, -44)
     tabStrip:SetHeight(36)
-    tabStrip:SetVertexColor(0.16, 0.14, 0.08, ns.UI:GetOpacity())
+    tabStrip:SetVertexColor(0.11, 0.13, 0.13, ns.UI:GetOpacity())
     ns.UI.tabStripBg = tabStrip
 
     local stripLine = mainFrame:CreateTexture(nil, "BORDER")
     stripLine:SetTexture("Interface\\Buttons\\WHITE8x8")
-    stripLine:SetVertexColor(1, 0.85, 0.30, 0.55)
+    stripLine:SetVertexColor(0.72, 0.77, 0.63, 0.55)
     stripLine:SetHeight(ns:PixelSize(stripLine))
     stripLine:SetPoint("TOPLEFT", tabStrip, "BOTTOMLEFT", 0, 0)
     stripLine:SetPoint("TOPRIGHT", tabStrip, "BOTTOMRIGHT", 0, 0)
@@ -467,13 +751,13 @@ function ns.UI:InitMainFrame()
 
         local tabX = TAB_BAR_MARGIN_X
         for _, tabBtn in ipairs(tabButtons) do
-            tabBtn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", tabX, -49)
+            tabBtn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", tabX, -51)
             tabX = tabX + tabBtn:GetWidth() + TAB_BAR_GAP
         end
     end
 
     if gearBtn then
-        gearBtn:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -TAB_BAR_MARGIN_X, -49)
+        gearBtn:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -TAB_BAR_MARGIN_X, -51)
         table.insert(tabButtons, gearBtn)
     end
 
@@ -481,7 +765,7 @@ function ns.UI:InitMainFrame()
 
     local footerStatus = mainFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     footerStatus:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 20, 12)
-    footerStatus:SetTextColor(0.72, 0.72, 0.75)
+    footerStatus:SetTextColor(0.75, 0.78, 0.70)
     footerStatus:SetText("Datenstand: " .. ns:GetDataUpdatedAtDisplay())
 
     local schemaVersion = ns:GetDataSchemaVersion()

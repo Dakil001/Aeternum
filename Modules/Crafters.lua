@@ -1,10 +1,6 @@
 local _, ns = ...
 
-local CONTAINER_WIDTH = 748
 local ROW_HEIGHT = 28
-local FILTER_ROW_HEIGHT = 26
-local FILTER_GAP_X = 4
-local FILTER_GAP_Y = 4
 
 local MAX_CELLS = 3
 local NAME_X = 26
@@ -67,6 +63,8 @@ local PROFESSIONS = {
     },
 }
 
+ns.ProfessionMeta = PROFESSIONS
+
 local function GetProfessionMeta(key)
     local meta = PROFESSIONS[key]
     if meta then
@@ -86,7 +84,7 @@ local function GetProfessionMeta(key)
 end
 
 local rootFrame
-local filterButtons = {}
+local classDropdown
 local scrollFrame
 local scrollChild
 local statusText
@@ -98,9 +96,13 @@ local nameHeaderText
 local addonHeaderBtn
 local specHeaderText
 local headerGroups = {}
+local sortButtons = { prof = {}, skill = {}, spec = nil }
 
 local selectedProfession = "all"
 local searchQuery = ""
+local classFilter = nil
+local sortKey = nil
+local sortAsc = true
 local onlineOnly = false
 local maxSkillOnly = true
 local lastRenderKey = nil
@@ -138,93 +140,6 @@ local function OpenProfessionWindow(player, entry)
     ns.Professions:OpenRecipes(player.name, entry.profKey, player.isOnline)
 end
 
-local function StyleFilterButton(btn, isActive)
-    if isActive then
-        btn.bg:SetVertexColor(0.26, 0.21, 0.10, 0.95)
-        btn.borderTop:SetVertexColor(0.95, 0.78, 0.25, 1)
-        btn.borderBottom:SetVertexColor(0.95, 0.78, 0.25, 1)
-        btn.borderLeft:SetVertexColor(0.95, 0.78, 0.25, 1)
-        btn.borderRight:SetVertexColor(0.95, 0.78, 0.25, 1)
-        btn.label:SetTextColor(1, 0.86, 0.30)
-    else
-        btn.bg:SetVertexColor(0.12, 0.13, 0.17, 0.90)
-        btn.borderTop:SetVertexColor(0.32, 0.34, 0.38, 0.85)
-        btn.borderBottom:SetVertexColor(0.32, 0.34, 0.38, 0.85)
-        btn.borderLeft:SetVertexColor(0.32, 0.34, 0.38, 0.85)
-        btn.borderRight:SetVertexColor(0.32, 0.34, 0.38, 0.85)
-        btn.label:SetTextColor(0.84, 0.84, 0.86)
-    end
-end
-
-local function UpdateFilterButtonStyles()
-    for _, btn in ipairs(filterButtons) do
-        StyleFilterButton(btn, btn.profKey == selectedProfession)
-    end
-end
-
-local function CreateFilterButton(parent, key, labelText, iconPath)
-    local btn = CreateFrame("Button", nil, parent)
-    btn:SetHeight(FILTER_ROW_HEIGHT)
-
-    btn.bg = btn:CreateTexture(nil, "BACKGROUND")
-    btn.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.bg:SetAllPoints(btn)
-
-    btn.borderTop = btn:CreateTexture(nil, "BORDER")
-    btn.borderTop:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.borderTop:SetHeight(ns:PixelSize(btn.borderTop))
-    btn.borderTop:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
-    btn.borderTop:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
-
-    btn.borderBottom = btn:CreateTexture(nil, "BORDER")
-    btn.borderBottom:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.borderBottom:SetHeight(ns:PixelSize(btn.borderBottom))
-    btn.borderBottom:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
-    btn.borderBottom:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
-
-    btn.borderLeft = btn:CreateTexture(nil, "BORDER")
-    btn.borderLeft:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.borderLeft:SetWidth(ns:PixelSize(btn.borderLeft))
-    btn.borderLeft:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
-    btn.borderLeft:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
-
-    btn.borderRight = btn:CreateTexture(nil, "BORDER")
-    btn.borderRight:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.borderRight:SetWidth(ns:PixelSize(btn.borderRight))
-    btn.borderRight:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
-    btn.borderRight:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
-
-    local highlight = btn:CreateTexture(nil, "HIGHLIGHT")
-    highlight:SetTexture("Interface\\Buttons\\WHITE8x8")
-    highlight:SetVertexColor(1, 1, 1, 0.08)
-    highlight:SetAllPoints(btn)
-
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    btn.label:SetText(labelText)
-
-    local textWidth = btn.label:GetStringWidth() or 40
-    local btnWidth
-
-    if iconPath then
-        local icon = btn:CreateTexture(nil, "ARTWORK")
-        icon:SetTexture(iconPath)
-        icon:SetSize(16, 16)
-        icon:SetPoint("LEFT", btn, "LEFT", 7, 0)
-        icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-
-        btn.label:SetPoint("LEFT", icon, "RIGHT", 4, 0)
-        btnWidth = math.max(80, math.floor(textWidth + 38))
-    else
-        btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
-        btnWidth = math.max(50, math.floor(textWidth + 22))
-    end
-
-    btn:SetWidth(btnWidth)
-    btn.profKey = key
-    StyleFilterButton(btn, key == selectedProfession)
-    return btn
-end
-
 local function ComputeLayout(availWidth)
     local w = (type(availWidth) == "number" and availWidth > 200) and availWidth or 854
     local nameW = math.floor(math.max(170, math.min(250, w * 0.25)))
@@ -253,7 +168,7 @@ local function CreateCell(row)
 
     local cellHighlight = cell:CreateTexture(nil, "HIGHLIGHT")
     cellHighlight:SetTexture("Interface\\Buttons\\WHITE8x8")
-    cellHighlight:SetVertexColor(0.95, 0.78, 0.25, 0.12)
+    cellHighlight:SetVertexColor(0.66, 0.70, 0.58, 0.12)
     cellHighlight:SetAllPoints(cell)
 
     cell:SetScript("OnEnter", function(self)
@@ -286,7 +201,7 @@ local function CreateCell(row)
     cell.label:SetPoint("LEFT", cell.icon, "RIGHT", 4, 0)
     cell.label:SetJustifyH("LEFT")
     cell.label:SetWordWrap(false)
-    cell.label:SetTextColor(0.85, 0.85, 0.88)
+    cell.label:SetTextColor(0.87, 0.89, 0.83)
 
     local btn = CreateFrame("Button", nil, cell)
     btn:SetSize(CELL_BUTTON_SIZE, CELL_BUTTON_SIZE)
@@ -308,7 +223,7 @@ local function CreateCell(row)
     cell.skill:SetWidth(CELL_SKILL_WIDTH)
     cell.skill:SetJustifyH("RIGHT")
     cell.skill:SetWordWrap(false)
-    cell.skill:SetTextColor(0.95, 0.85, 0.45)
+    cell.skill:SetTextColor(0.87, 0.89, 0.83)
 
     cell.maxIcon = cell:CreateTexture(nil, "ARTWORK")
     cell.maxIcon:SetSize(CELL_MAXICON_SIZE, CELL_MAXICON_SIZE)
@@ -330,7 +245,7 @@ local function CreateCell(row)
         end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:ClearLines()
-        GameTooltip:AddLine("Rezepte anzeigen", 1, 0.85, 0.30)
+        GameTooltip:AddLine("Rezepte anzeigen", 0.72, 0.77, 0.63)
         if self.canOpen then
             GameTooltip:AddLine(player.name .. " – " .. entry.profLabel, 1, 1, 1)
         else
@@ -362,15 +277,18 @@ local function GetOrCreateRow(index)
     row.bg = row:CreateTexture(nil, "BACKGROUND")
     row.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
     row.bg:SetAllPoints(row)
-    if index % 2 == 0 then
-        row.bg:SetVertexColor(0.14, 0.15, 0.19, 0.35)
-    else
-        row.bg:SetVertexColor(0.08, 0.09, 0.12, 0.20)
-    end
+    row.bg:SetVertexColor(0.46, 0.53, 0.47, 0.00)
+
+    row.sepLine = row:CreateTexture(nil, "BORDER")
+    row.sepLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+    row.sepLine:SetVertexColor(0.55, 0.60, 0.52, 0.28)
+    row.sepLine:SetHeight(ns:PixelSize(row.sepLine))
+    row.sepLine:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+    row.sepLine:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
 
     local highlight = row:CreateTexture(nil, "HIGHLIGHT")
     highlight:SetTexture("Interface\\Buttons\\WHITE8x8")
-    highlight:SetVertexColor(0.95, 0.78, 0.25, 0.12)
+    highlight:SetVertexColor(0.66, 0.70, 0.58, 0.12)
     highlight:SetAllPoints(row)
 
     row.onlineDot = row:CreateTexture(nil, "ARTWORK")
@@ -384,8 +302,7 @@ local function GetOrCreateRow(index)
 
     row.addonIcon = row:CreateTexture(nil, "ARTWORK")
     row.addonIcon:SetSize(ADDON_ICON_SIZE, ADDON_ICON_SIZE)
-    row.addonIcon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
-    row.addonIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    row.addonIcon:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Emblem.tga")
 
     row.addonHit = CreateFrame("Button", nil, row)
     row.addonHit:SetAllPoints(row.addonIcon)
@@ -413,7 +330,7 @@ local function GetOrCreateRow(index)
     row.specText:SetPoint("RIGHT", row, "RIGHT", -8, 0)
     row.specText:SetJustifyH("LEFT")
     row.specText:SetWordWrap(false)
-    row.specText:SetTextColor(0.68, 0.74, 0.82)
+    row.specText:SetTextColor(0.75, 0.78, 0.70)
     row.specText:Hide()
 
     row:SetScript("OnClick", function(self, button)
@@ -454,11 +371,11 @@ local function GetOrCreateRow(index)
 
         if player.addonSeen then
             if player.isSelf then
-                GameTooltip:AddLine("Aeternum-Addon: ja (du)", 0.95, 0.78, 0.25)
+                GameTooltip:AddLine("Aeternum-Addon: ja (du)", 0.66, 0.70, 0.58)
             elseif type(date) == "function" and player.addonSeen > 0 then
-                GameTooltip:AddLine("Aeternum-Addon: ja (zuletzt gesehen " .. date("%d.%m.%Y", player.addonSeen) .. ")", 0.95, 0.78, 0.25)
+                GameTooltip:AddLine("Aeternum-Addon: ja (zuletzt gesehen " .. date("%d.%m.%Y", player.addonSeen) .. ")", 0.66, 0.70, 0.58)
             else
-                GameTooltip:AddLine("Aeternum-Addon: ja", 0.95, 0.78, 0.25)
+                GameTooltip:AddLine("Aeternum-Addon: ja", 0.66, 0.70, 0.58)
             end
             if not player.isSelf and not player.addonCraft then
                 GameTooltip:AddLine("   hat bisher keine Berufe gemeldet", 0.80, 0.80, 0.80)
@@ -472,11 +389,11 @@ local function GetOrCreateRow(index)
         else
             GameTooltip:AddLine("Status: Offline", 0.65, 0.65, 0.65)
         end
-        GameTooltip:AddLine("Linksklick zum Anflüstern", 1, 0.85, 0.30)
+        GameTooltip:AddLine("Linksklick zum Anflüstern", 0.72, 0.77, 0.63)
 
         local hovered = self.hoverEntry
         if hovered and hovered.hasLink and ns.Professions and ns.Professions:HasRecipeWindow(hovered.profKey) then
-            GameTooltip:AddLine("Rechtsklick: Rezepte anzeigen", 1, 0.85, 0.30)
+            GameTooltip:AddLine("Rechtsklick: Rezepte anzeigen", 0.72, 0.77, 0.63)
         end
         GameTooltip:Show()
     end)
@@ -525,6 +442,40 @@ local function UpdateCraftersHeaderStat()
     ns.UI:SetHeaderStats("crafters", string.format("Handwerker gesamt: %d", total))
 end
 
+local function IsSortKeyVisible(key)
+    if not key then
+        return false
+    end
+    if key == "name" then
+        return true
+    end
+    local singleProf = selectedProfession ~= "all"
+    if key == "spec" then
+        return singleProf
+    end
+    local kind, col = key:match("^(%a+)(%d)$")
+    local colNum = tonumber(col)
+    if not colNum or colNum < 1 or colNum > MAX_CELLS then
+        return false
+    end
+    if singleProf and colNum > 1 then
+        return false
+    end
+    if kind == "skill" and maxSkillOnly then
+        return false
+    end
+    return kind == "prof" or kind == "skill"
+end
+
+local function SanitizeSortKey()
+    if sortKey and not IsSortKeyVisible(sortKey) then
+        sortKey = nil
+        sortAsc = true
+        ns:SetFilterString("crafters", "sortKey", nil)
+        ns:SetFilter("crafters", "sortAsc", true)
+    end
+end
+
 local function CollectFilteredEntries()
     local results = {}
     local craftersData = GetCraftersData()
@@ -534,6 +485,7 @@ local function CollectFilteredEntries()
 
     local totalUnique = CountTotalCrafters(craftersData)
     local onlineMembers = ns:GetOnlineGuildMembers()
+    local guildClasses = ns:GetGuildClasses()
     local needle = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$"))
     local maxThreshold = ns.MAX_PROFESSION_SKILL or 300
     local players = {}
@@ -548,7 +500,11 @@ local function CollectFilteredEntries()
                 local isOnline = onlineMembers[entry.name] == true
                 local skillNum = tonumber(entry.skill)
                 local entryAtMax = skillNum ~= nil and skillNum >= maxThreshold
-                if (not onlineOnly or isOnline) and (not maxSkillOnly or entryAtMax) then
+                local classOk = true
+                if classFilter then
+                    classOk = (guildClasses[entry.name] or entry.class) == classFilter
+                end
+                if classOk and (not onlineOnly or isOnline) and (not maxSkillOnly or entryAtMax) then
                     local player = players[entry.name]
                     if not player then
                         player = {
@@ -634,6 +590,47 @@ local function CollectFilteredEntries()
     end
 
     local singleProfession = selectedProfession ~= "all"
+    if sortKey and IsSortKeyVisible(sortKey) then
+        local function Value(player)
+            if sortKey == "name" then
+                return player.nameLower
+            elseif sortKey == "spec" then
+                local prof = player.profs[1]
+                if not prof or prof.spec == "" then
+                    return nil
+                end
+                return ns:LowerUTF8(prof.spec)
+            end
+            local kind, col = sortKey:match("^(%a+)(%d)$")
+            local prof = player.profs[tonumber(col) or 0]
+            if not prof then
+                return nil
+            end
+            if kind == "prof" then
+                return prof.profLabelLower
+            end
+            if prof.skillKnown then
+                return prof.skill
+            end
+            return nil
+        end
+        table.sort(results, function(a, b)
+            local va, vb = Value(a), Value(b)
+            if va ~= vb then
+                if va == nil then
+                    return false
+                elseif vb == nil then
+                    return true
+                end
+                if sortAsc then
+                    return va < vb
+                end
+                return va > vb
+            end
+            return a.nameLower < b.nameLower
+        end)
+        return results, totalUnique
+    end
     table.sort(results, function(a, b)
         if a.isOnline ~= b.isOnline then
             return a.isOnline
@@ -658,9 +655,11 @@ local function UpdateHeaders(layout)
         return
     end
     local showSkillCol = not maxSkillOnly
+    local headerSkillW = math.max(46, CELL_SKILL_WIDTH)
 
     if nameHeaderText then
         nameHeaderText:SetWidth(math.max(40, layout.nameW - ADDON_ICON_SIZE - 4))
+        ns.UI:ApplySortLabel(nameHeaderText, "Name", sortKey == "name", sortAsc)
     end
     if addonHeaderBtn then
         addonHeaderBtn:ClearAllPoints()
@@ -670,28 +669,35 @@ local function UpdateHeaders(layout)
     for column, group in pairs(headerGroups) do
         local visible = (column == 1) or not layout.singleProf
         local base = layout.cellsX + (column - 1) * layout.colW
-        local skillReserve = showSkillCol and (CELL_SKILL_WIDTH + 4) or 0
+        local skillReserve = showSkillCol and (headerSkillW + 4) or 0
         local titleW = math.max(50, layout.colW - CELL_ICON_SIZE - 4 - CELL_BUTTON_SIZE - 4 - skillReserve)
 
         group.title:ClearAllPoints()
         group.title:SetPoint("LEFT", headerFrame, "LEFT", base + CELL_ICON_SIZE + 4, 0)
         group.title:SetWidth(titleW)
-        group.title:SetText(layout.singleProf and "Beruf" or ("Beruf " .. column))
+        ns.UI:ApplySortLabel(group.title, layout.singleProf and "Beruf" or ("Beruf " .. column), sortKey == "prof" .. column, sortAsc)
+        ns.UI:ApplySortLabel(group.skill, "Skill", sortKey == "skill" .. column, sortAsc)
 
         group.skill:ClearAllPoints()
-        group.skill:SetPoint("LEFT", headerFrame, "LEFT", base + layout.colW - (CELL_BUTTON_SIZE + 4) - CELL_SKILL_WIDTH, 0)
-        group.skill:SetWidth(CELL_SKILL_WIDTH)
+        group.skill:SetPoint("LEFT", headerFrame, "LEFT", base + layout.colW - (CELL_BUTTON_SIZE + 4) - headerSkillW, 0)
+        group.skill:SetWidth(headerSkillW)
 
+        local titleBtn, skillBtn = sortButtons.prof[column], sortButtons.skill[column]
         if visible then
             group.title:Show()
+            if titleBtn then titleBtn:Show() end
             if showSkillCol then
                 group.skill:Show()
+                if skillBtn then skillBtn:Show() end
             else
                 group.skill:Hide()
+                if skillBtn then skillBtn:Hide() end
             end
         else
             group.title:Hide()
             group.skill:Hide()
+            if titleBtn then titleBtn:Hide() end
+            if skillBtn then skillBtn:Hide() end
         end
     end
 
@@ -700,9 +706,12 @@ local function UpdateHeaders(layout)
             specHeaderText:ClearAllPoints()
             specHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.specX, 0)
             specHeaderText:SetWidth(layout.specW)
+            ns.UI:ApplySortLabel(specHeaderText, "Spezialisierung", sortKey == "spec", sortAsc)
             specHeaderText:Show()
+            if sortButtons.spec then sortButtons.spec:Show() end
         else
             specHeaderText:Hide()
+            if sortButtons.spec then sortButtons.spec:Hide() end
         end
     end
 end
@@ -724,6 +733,8 @@ local function RefreshList(resetScroll)
         searchQuery or "",
         onlineOnly and "1" or "0",
         maxSkillOnly and "1" or "0",
+        tostring(classFilter),
+        tostring(sortKey) .. (sortAsc and "a" or "d"),
         layout.availWidth,
     }, "|")
 
@@ -794,7 +805,7 @@ local function RefreshList(resetScroll)
 
                 if entry.skillKnown and entry.skill > maxThreshold then
                     cell.skill:SetText(string.format("%d", entry.skill))
-                    cell.skill:SetTextColor(0.35, 0.95, 0.35)
+                    cell.skill:SetTextColor(0.50, 0.88, 0.50)
                     cell.skill:Show()
                     cell.maxIcon:Hide()
                     skillReserve = CELL_SKILL_WIDTH
@@ -810,7 +821,7 @@ local function RefreshList(resetScroll)
                     skillReserve = CELL_SKILL_WIDTH
                 elseif entry.skillKnown then
                     cell.skill:SetText(string.format("%d", entry.skill))
-                    cell.skill:SetTextColor(0.95, 0.85, 0.45)
+                    cell.skill:SetTextColor(0.87, 0.89, 0.83)
                     cell.skill:Show()
                     cell.maxIcon:Hide()
                     skillReserve = CELL_SKILL_WIDTH
@@ -838,9 +849,9 @@ local function RefreshList(resetScroll)
             row.specText:SetPoint("RIGHT", row, "RIGHT", -8, 0)
             row.specText:SetText(spec)
             if spec == "-" then
-                row.specText:SetTextColor(0.50, 0.50, 0.54)
+                row.specText:SetTextColor(0.55, 0.59, 0.50)
             else
-                row.specText:SetTextColor(0.68, 0.74, 0.82)
+                row.specText:SetTextColor(0.75, 0.78, 0.70)
             end
             row.specText:Show()
         else
@@ -867,11 +878,9 @@ local function RefreshList(resetScroll)
 
     if statusText then
         if maxSkillOnly then
-            statusText:SetText(string.format("%d angezeigt · Max-Skill (%d)", count, maxThreshold))
-        elseif count < totalUnique then
-            statusText:SetText(string.format("%d von %d angezeigt", count, totalUnique))
+            statusText:SetText(string.format("%d von %d angezeigt · Max-Skill (%d)", count, totalUnique, maxThreshold))
         else
-            statusText:SetText("")
+            statusText:SetText(string.format("%d von %d angezeigt", count, totalUnique))
         end
     end
 
@@ -886,97 +895,47 @@ local function RefreshList(resetScroll)
     end
 end
 
-local function BuildProfessionFilters(parent)
-    local presentKeys = {}
+-- Berufe, die ausgewählt werden können (alphabetisch)
+local function GetProfessionOptions()
+    local keys = {}
     local seen = {}
     for profKey in pairs(PROFESSIONS) do
         seen[profKey] = true
-        table.insert(presentKeys, profKey)
+        keys[#keys + 1] = profKey
     end
     local craftersData = GetCraftersData()
     if type(craftersData) == "table" then
         for profKey, entries in pairs(craftersData) do
             if not seen[profKey] and type(entries) == "table" and #entries > 0 then
-                table.insert(presentKeys, profKey)
+                keys[#keys + 1] = profKey
             end
         end
     end
 
-    table.sort(presentKeys, function(a, b)
-        local metaA = GetProfessionMeta(a)
-        local metaB = GetProfessionMeta(b)
-        if metaA.order ~= metaB.order then
-            return metaA.order < metaB.order
-        end
-        return a < b
-    end)
-
-    local specs = {
-        { key = "all", label = "Alle", icon = nil },
-    }
-    for _, profKey in ipairs(presentKeys) do
+    local list = {}
+    for _, profKey in ipairs(keys) do
         local meta = GetProfessionMeta(profKey)
-        table.insert(specs, {
-            key = profKey,
-            label = meta.label,
-            icon = meta.icon,
-        })
+        list[#list + 1] = { key = profKey, label = meta.label, icon = meta.icon }
     end
-
-    for _, spec in ipairs(specs) do
-        local btn = CreateFilterButton(parent, spec.key, spec.label, spec.icon)
-        btn:SetScript("OnClick", function()
-            selectedProfession = spec.key
-            UpdateFilterButtonStyles()
-            RefreshList(true)
-        end)
-        table.insert(filterButtons, btn)
-    end
+    table.sort(list, function(x, y)
+        return ns:LowerUTF8(x.label) < ns:LowerUTF8(y.label)
+    end)
+    return list
 end
-
-local function LayoutProfessionFilters(parent, availableWidth)
-    local width = tonumber(availableWidth)
-    if not width or width < 100 then
-        width = CONTAINER_WIDTH
-    end
-
-    local x = 0
-    local y = 0
-    local rows = 1
-
-    for _, btn in ipairs(filterButtons) do
-        local btnWidth = btn:GetWidth()
-        if x > 0 and (x + btnWidth) > width then
-            x = 0
-            y = y - (FILTER_ROW_HEIGHT + FILTER_GAP_Y)
-            rows = rows + 1
-        end
-
-        btn:ClearAllPoints()
-        btn:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
-        x = x + btnWidth + FILTER_GAP_X
-    end
-
-    return rows * FILTER_ROW_HEIGHT + (rows - 1) * FILTER_GAP_Y
-end
-
-local relayoutFn
 
 local function Build(parent)
     rootFrame = parent
 
-    BuildProfessionFilters(parent)
-    local filterHeight = LayoutProfessionFilters(parent, parent:GetWidth())
-    local controlsY = -(filterHeight + 8)
+    local controlsY = -8
 
     local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, controlsY - 5)
     searchLabel:SetText("Suche:")
-    searchLabel:SetTextColor(0.90, 0.90, 0.92)
+    searchLabel:SetTextColor(0.87, 0.89, 0.83)
 
     local searchBox = CreateFrame("EditBox", "AeternumCraftersSearchBox", parent, "InputBoxTemplate")
-    searchBox:SetSize(175, 26)
-    searchBox:SetPoint("LEFT", searchLabel, "RIGHT", 10, 0)
+    searchBox:SetSize(130, 26)
+    searchBox:SetPoint("LEFT", searchLabel, "RIGHT", 8, 0)
     searchBox:SetAutoFocus(false)
     searchBox:SetMaxLetters(50)
 
@@ -1014,13 +973,13 @@ local function Build(parent)
 
     local onlineCheck = CreateFrame("CheckButton", "AeternumCraftersOnlineOnlyCheck", parent, "UICheckButtonTemplate")
     onlineCheck:SetSize(24, 24)
-    onlineCheck:SetPoint("LEFT", searchBox, "RIGHT", 12, 0)
+    onlineCheck:SetPoint("LEFT", searchBox, "RIGHT", 8, 0)
     onlineCheck:SetChecked(onlineOnly)
 
     local onlineLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     onlineLabel:SetPoint("LEFT", onlineCheck, "RIGHT", 2, 0)
     onlineLabel:SetText("Nur Online")
-    onlineLabel:SetTextColor(0.90, 0.90, 0.92)
+    onlineLabel:SetTextColor(0.87, 0.89, 0.83)
 
     onlineCheck:SetScript("OnClick", function(self)
         onlineOnly = self:GetChecked() and true or false
@@ -1030,28 +989,67 @@ local function Build(parent)
 
     local maxCheck = CreateFrame("CheckButton", "AeternumCraftersMaxOnlyCheck", parent, "UICheckButtonTemplate")
     maxCheck:SetSize(24, 24)
-    maxCheck:SetPoint("LEFT", onlineLabel, "RIGHT", 10, 0)
+    maxCheck:SetPoint("LEFT", onlineLabel, "RIGHT", 8, 0)
     maxCheck:SetChecked(maxSkillOnly)
 
     local maxLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     maxLabel:SetPoint("LEFT", maxCheck, "RIGHT", 2, 0)
     maxLabel:SetText("Nur Max-Skill")
-    maxLabel:SetTextColor(0.90, 0.90, 0.92)
+    maxLabel:SetTextColor(0.87, 0.89, 0.83)
+
+    classFilter = ns:GetFilterString("crafters", "class")
+    do
+        local savedProf = ns:GetFilterString("crafters", "profession")
+        if savedProf then
+            local known = PROFESSIONS[savedProf] ~= nil
+            if not known then
+                for _, opt in ipairs(GetProfessionOptions()) do
+                    if opt.key == savedProf then
+                        known = true
+                    end
+                end
+            end
+            selectedProfession = known and savedProf or "all"
+        end
+    end
+    do
+        local savedSort = ns:GetFilterString("crafters", "sortKey")
+        sortKey = savedSort
+        sortAsc = ns:GetFilter("crafters", "sortAsc", true)
+        SanitizeSortKey()
+    end
 
     maxCheck:SetScript("OnClick", function(self)
         maxSkillOnly = self:GetChecked() and true or false
         ns:SetFilter("crafters", "maxSkill", maxSkillOnly)
+        SanitizeSortKey()
         RefreshList(true)
     end)
 
-    statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, controlsY - 5)
+    local professionDropdown = ns.UI:CreateDropdown(parent, 160, "Alle Berufe",
+        selectedProfession ~= "all" and selectedProfession or nil, GetProfessionOptions, function(key)
+            selectedProfession = key or "all"
+            ns:SetFilterString("crafters", "profession", key)
+            SanitizeSortKey()
+            RefreshList(true)
+        end)
+    professionDropdown:SetPoint("LEFT", maxLabel, "RIGHT", 8, 0)
+
+    classDropdown = ns.UI:CreateClassDropdown(parent, 134, classFilter, function(token)
+        classFilter = token
+        ns:SetFilterString("crafters", "class", token)
+        RefreshList(true)
+    end)
+    classDropdown:SetPoint("LEFT", professionDropdown, "RIGHT", 8, 0)
+
+    statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 30)
     statusText:SetJustifyH("RIGHT")
-    statusText:SetTextColor(0.75, 0.78, 0.82)
+    statusText:SetTextColor(0.75, 0.78, 0.70)
 
     local listTemplate = BackdropTemplateMixin and "BackdropTemplate" or nil
     local listPanel = CreateFrame("Frame", nil, parent, listTemplate)
-    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, controlsY - 28)
+    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, controlsY - 46)
     listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
 
     if type(listPanel.SetBackdrop) == "function" then
@@ -1063,23 +1061,10 @@ local function Build(parent)
             edgeSize = 16,
             insets = { left = 4, right = 4, top = 4, bottom = 4 },
         })
-        listPanel:SetBackdropColor(0.05, 0.05, 0.07, ns.UI:GetOpacity())
-        ns.UI:RegisterBackdrop(listPanel, 0.05, 0.05, 0.07)
-        listPanel:SetBackdropBorderColor(0.40, 0.40, 0.45, 0.90)
+        listPanel:SetBackdropColor(0.09, 0.11, 0.10, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(listPanel, 0.09, 0.11, 0.10)
+        listPanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
     end
-
-    relayoutFn = function()
-        local height = LayoutProfessionFilters(parent, parent:GetWidth())
-        local y = -(height + 8)
-        searchLabel:ClearAllPoints()
-        searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, y - 5)
-        statusText:ClearAllPoints()
-        statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, y - 5)
-        listPanel:ClearAllPoints()
-        listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, y - 28)
-        listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
-    end
-    parent:SetScript("OnSizeChanged", relayoutFn)
 
     local HEADER_HEIGHT = 20
     headerFrame = CreateFrame("Frame", nil, listPanel)
@@ -1094,7 +1079,7 @@ local function Build(parent)
         fs:SetJustifyH(justify or "LEFT")
         fs:SetWordWrap(false)
         fs:SetText(text)
-        fs:SetTextColor(0.75, 0.78, 0.82)
+        fs:SetTextColor(0.66, 0.70, 0.58)
         return fs
     end
 
@@ -1105,8 +1090,7 @@ local function Build(parent)
     addonHeaderBtn:EnableMouse(true)
     local addonHeaderIcon = addonHeaderBtn:CreateTexture(nil, "ARTWORK")
     addonHeaderIcon:SetAllPoints(addonHeaderBtn)
-    addonHeaderIcon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
-    addonHeaderIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    addonHeaderIcon:SetTexture("Interface\\AddOns\\Aeternum\\Media\\Emblem.tga")
     addonHeaderIcon:SetAlpha(0.85)
     addonHeaderBtn:SetScript("OnEnter", function(self)
         if not GameTooltip then
@@ -1114,7 +1098,7 @@ local function Build(parent)
         end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:ClearLines()
-        GameTooltip:AddLine("Aeternum-Addon", 1, 0.85, 0.30)
+        GameTooltip:AddLine("Aeternum-Addon", 0.72, 0.77, 0.63)
         GameTooltip:AddLine("Spieler nutzt das Aeternum-Addon", 1, 1, 1)
         GameTooltip:Show()
     end)
@@ -1127,16 +1111,53 @@ local function Build(parent)
     for column = 1, MAX_CELLS do
         headerGroups[column] = {
             title = HeaderText(0, 110, "Beruf " .. column),
-            skill = HeaderText(0, CELL_SKILL_WIDTH, "Skill", "RIGHT"),
+            skill = HeaderText(0, math.max(46, CELL_SKILL_WIDTH), "Skill", "RIGHT"),
         }
     end
 
     specHeaderText = HeaderText(0, 140, "Spezialisierung")
     specHeaderText:Hide()
 
+    local function SetSort(key)
+        if sortKey == key then
+            if sortAsc then
+                sortAsc = false
+            else
+                sortKey = nil
+                sortAsc = true
+            end
+        else
+            sortKey = key
+            sortAsc = true
+        end
+        ns:SetFilterString("crafters", "sortKey", sortKey)
+        ns:SetFilter("crafters", "sortAsc", sortAsc)
+        RefreshList(true)
+        if currentAvailWidth then
+            UpdateHeaders(ComputeLayout(currentAvailWidth))
+        end
+    end
+
+    ns.UI:AttachSortButton(headerFrame, nameHeaderText, function()
+        SetSort("name")
+    end)
+    for column = 1, MAX_CELLS do
+        local group = headerGroups[column]
+        sortButtons.prof[column] = ns.UI:AttachSortButton(headerFrame, group.title, function()
+            SetSort("prof" .. column)
+        end)
+        sortButtons.skill[column] = ns.UI:AttachSortButton(headerFrame, group.skill, function()
+            SetSort("skill" .. column)
+        end)
+    end
+    sortButtons.spec = ns.UI:AttachSortButton(headerFrame, specHeaderText, function()
+        SetSort("spec")
+    end)
+    sortButtons.spec:Hide()
+
     local headerLine = listPanel:CreateTexture(nil, "ARTWORK")
     headerLine:SetTexture("Interface\\Buttons\\WHITE8x8")
-    headerLine:SetVertexColor(0.35, 0.35, 0.40, 0.75)
+    headerLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
     headerLine:SetHeight(ns:PixelSize(headerLine))
     headerLine:SetPoint("TOPLEFT", headerFrame, "BOTTOMLEFT", 0, -1)
     headerLine:SetPoint("TOPRIGHT", headerFrame, "BOTTOMRIGHT", 0, -1)
@@ -1177,6 +1198,9 @@ local function Build(parent)
     emptyText:Hide()
 
     ns:RegisterRosterListener(function()
+        if classDropdown and type(classDropdown.Refresh) == "function" then
+            classDropdown:Refresh()
+        end
         UpdateCraftersHeaderStat()
         if rootFrame and rootFrame:IsVisible() then
             RefreshList(false)
@@ -1197,8 +1221,8 @@ end
 
 local function OnShow()
     ns:RequestGuildRoster()
-    if relayoutFn then
-        relayoutFn()
+    if classDropdown and type(classDropdown.Refresh) == "function" then
+        classDropdown:Refresh()
     end
     if scrollFrame then
         local w = math.floor((scrollFrame:GetWidth() or 0) + 0.5)

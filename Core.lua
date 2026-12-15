@@ -42,6 +42,29 @@ function ns:SetFilter(group, key, value)
     AeternumDB.filters[group][key] = value and true or false
 end
 
+function ns:GetFilterString(group, key)
+    local f = type(AeternumDB) == "table" and type(AeternumDB.filters) == "table"
+        and type(AeternumDB.filters[group]) == "table" and AeternumDB.filters[group] or nil
+    local v = f and f[key]
+    if type(v) == "string" and v ~= "" then
+        return v
+    end
+    return nil
+end
+
+function ns:SetFilterString(group, key, value)
+    if type(AeternumDB) ~= "table" then
+        return
+    end
+    if type(AeternumDB.filters) ~= "table" then
+        AeternumDB.filters = {}
+    end
+    if type(AeternumDB.filters[group]) ~= "table" then
+        AeternumDB.filters[group] = {}
+    end
+    AeternumDB.filters[group][key] = (type(value) == "string" and value ~= "") and value or nil
+end
+
 local DEFAULT_MINIMAP_ANGLE = 225
 local DEFAULT_TAB_ID = "info"
 

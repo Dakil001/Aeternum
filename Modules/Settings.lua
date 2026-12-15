@@ -21,11 +21,11 @@ local function Build(parent)
     local title = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -8)
     title:SetText("Einstellungen")
-    title:SetTextColor(1, 0.85, 0.30)
+    title:SetTextColor(0.72, 0.77, 0.63)
 
     labelRef = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     labelRef:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -48)
-    labelRef:SetTextColor(0.90, 0.90, 0.92)
+    labelRef:SetTextColor(0.87, 0.89, 0.83)
 
     local slider = CreateFrame("Slider", SLIDER_NAME, parent, "OptionsSliderTemplate")
     slider:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -84)
@@ -52,7 +52,7 @@ local function Build(parent)
 
     local hint = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hint:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -124)
-    hint:SetTextColor(0.72, 0.75, 0.80)
+    hint:SetTextColor(0.75, 0.78, 0.70)
     hint:SetText("0 % = undurchsichtig (Standard), höchstens 50 % durchsichtig.")
 
     slider:SetScript("OnValueChanged", function(_, value)
