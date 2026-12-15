@@ -13,11 +13,15 @@ Sync.lua
 Professions.lua
 Data.lua
 Blizzdata.lua
+NPCs.lua
+Chests.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua
 Modules\Crafters.lua
 Modules\Members.lua
 Modules\Statistics.lua
+Modules\Scoreboard.lua
+Modules\Scoreboard_Info.lua
 Modules\Achievements.lua
 Modules\Settings.lua

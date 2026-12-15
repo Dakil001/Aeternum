@@ -1,0 +1,1676 @@
+local _, ns = ...
+
+-- Scoreboard: Unter-Tabs "Gildenscore" und "Raidscore"
+-- Konzept: Punkte pro Charakter und Monat (Hundertstel), Anzeige pro Main,
+-- Abgleich zwischen den Addons, Zeitraum Monat / Jahr / Gesamt.
+
+ns.Scoreboard = ns.Scoreboard or {}
+local SB = ns.Scoreboard
+
+------------------------------------------------------------------------
+-- Regeln (zentral; alle Punktwerte in Hundertstel)
+------------------------------------------------------------------------
+SB.RULES = {
+    points = {
+        raid = 100,      -- Raid-Boss
+        world = 50,      -- Weltboss
+        dungeon = 10,    -- Dungeon-Boss (auch Endboss), Boss im Levelbereich des Spielers
+        elite = 5,       -- Elite-Kill in der offenen Welt
+        dungeonOutOfRange = 1, -- Dungeon-Boss nicht im Levelbereich des Spielers (grau/nicht lesbar)
+        rare = 5,        -- Rare-Kill in der offenen Welt
+        quest = 2,       -- Quest in der offenen Welt
+        pvpWin = 10,     -- Schlachtfeld gewonnen
+        pvpLoss = 5,     -- Schlachtfeld verloren
+        bonus = 100,     -- Rang-Bonus pro Monat
+    },
+    raidShare = 0.80,        -- Raid: Anteil Gildenmitglieder im Schlachtzug
+    worldShare = 0.80,       -- Weltboss: Anteil Gildenmitglieder in Gruppe/Schlachtzug
+    pvpShare = 0.80,         -- PvP: Anteil Gildenmitglieder in Gruppe/Schlachtzug
+    minGuildForShare = 2,    -- bei den 80-%-Regeln mind. so viele Gildenmitglieder (nie allein)
+    dungeonMinGuild = 3,     -- Dungeon: mind. so viele Gildenmitglieder in der Gruppe
+    openWorldMinGuild = 2,   -- Offene Welt: mind. so viele Gildenmitglieder in der Gruppe
+    maxLevel = 60,           -- Stufen-Skalierung der Quests: Faktor = Stufe / maxLevel (höchstens 1)
+    bonusRanks = {
+        ["Gildenmeister"] = true,
+        ["Offizier"] = true,
+        ["Raid-Lead"] = true,
+        ["Gildenbanker"] = true,
+    },
+}
+
+local CATEGORIES = {
+    { key = "raid", label = "Raid" },
+    { key = "world", label = "Weltboss" },
+    { key = "dungeon", label = "Dungeon" },
+    { key = "open", label = "Offene Welt" },
+    { key = "pvp", label = "PvP" },
+    { key = "bonus", label = "Rang-Bonus" },
+}
+
+local MONTH_NAMES = {
+    "Januar", "Februar", "März", "April", "Mai", "Juni",
+    "Juli", "August", "September", "Oktober", "November", "Dezember",
+}
+local MONTH_SHORT = { "Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez" }
+
+local MAX_FUTURE_TS = 300
+local FLUSH_DELAY = 8
+
+------------------------------------------------------------------------
+-- Hilfsfunktionen
+------------------------------------------------------------------------
+local function Now()
+    return type(time) == "function" and time() or 0
+end
+
+-- Aktueller Monat nach Serverzeit
+local function CurrentYearMonth()
+    if type(C_DateAndTime) == "table" and type(C_DateAndTime.GetCurrentCalendarTime) == "function" then
+        local ok, t = pcall(C_DateAndTime.GetCurrentCalendarTime)
+        if ok and type(t) == "table" and tonumber(t.year) and tonumber(t.month) then
+            return tonumber(t.year), tonumber(t.month)
+        end
+    end
+    local stamp = (type(GetServerTime) == "function" and GetServerTime()) or Now()
+    local t = date("*t", stamp)
+    return t.year, t.month
+end
+
+local function MonthKey(year, month)
+    return year * 100 + month
+end
+
+local function SplitMonthKey(mk)
+    return math.floor(mk / 100), mk % 100
+end
+
+local function FormatPoints(hundredths)
+    local value = tonumber(hundredths) or 0
+    local whole = math.floor(value / 100)
+    local frac = value - whole * 100
+    return string.format("%d,%02d", whole, frac)
+end
+
+local function Scale(base, factor)
+    return math.floor(base * factor + 0.5)
+end
+
+SB.FormatPoints = FormatPoints
+
+local function GetStore()
+    if type(AeternumDB) ~= "table" then
+        return nil
+    end
+    local s = AeternumDB.scoreboard
+    if type(s) ~= "table" then
+        s = {}
+        AeternumDB.scoreboard = s
+    end
+    if type(s.chars) ~= "table" then
+        s.chars = {}
+    end
+    return s
+end
+
+local function OwnChar()
+    local name = ns:GetOwnName()
+    if type(name) ~= "string" or name == "" then
+        return nil
+    end
+    if not ns:IsGuildMember(name) then
+        return nil
+    end
+    return name
+end
+
+------------------------------------------------------------------------
+-- Datenhaltung
+------------------------------------------------------------------------
+local dirty = {}
+local flushPending = false
+local maxRevCache = nil
+
+local function ComputeMaxRev()
+    local store = GetStore()
+    local maxRev = 0
+    if store then
+        for _, months in pairs(store.chars) do
+            for _, rec in pairs(months) do
+                if type(rec) == "table" and (tonumber(rec.r) or 0) > maxRev then
+                    maxRev = tonumber(rec.r)
+                end
+            end
+        end
+    end
+    return maxRev
+end
+
+local function GetMaxRev()
+    if not maxRevCache then
+        maxRevCache = ComputeMaxRev()
+    end
+    return maxRevCache
+end
+
+local function SerializeRecord(name, mk, rec)
+    return string.format("SB|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", name, mk, rec.r or 0, rec.k or 0,
+        rec.raid or 0, rec.world or 0, rec.dungeon or 0, rec.open or 0, rec.pvp or 0, rec.bonus or 0, rec.t or 0)
+end
+
+local function FlushDirty()
+    flushPending = false
+    local store = GetStore()
+    if not store or not ns.Sync or type(ns.Sync.Enqueue) ~= "function" then
+        dirty = {}
+        return
+    end
+    for id in pairs(dirty) do
+        local name, mk = id:match("^(.*)\001(%d+)$")
+        mk = tonumber(mk)
+        local rec = name and mk and store.chars[name] and store.chars[name][mk]
+        if rec then
+            ns.Sync:Enqueue(SerializeRecord(name, mk, rec), "GUILD")
+        end
+    end
+    dirty = {}
+end
+
+local function MarkDirty(name, mk)
+    dirty[name .. "\001" .. mk] = true
+    if not flushPending and ns.Sync and type(ns.Sync.After) == "function" then
+        flushPending = true
+        ns.Sync:After(FLUSH_DELAY, FlushDirty)
+    end
+end
+
+-- Punkte (Hundertstel) und Boss-Kills für den eigenen Charakter gutschreiben
+local function AddPoints(charName, field, hundredths, kills, chests)
+    local store = GetStore()
+    if not store or not charName then
+        return
+    end
+    local year, month = CurrentYearMonth()
+    local mk = MonthKey(year, month)
+    local months = store.chars[charName]
+    if type(months) ~= "table" then
+        months = {}
+        store.chars[charName] = months
+    end
+    local rec = months[mk]
+    if type(rec) ~= "table" then
+        rec = { r = 0, k = 0, raid = 0, world = 0, dungeon = 0, open = 0, pvp = 0, bonus = 0, t = 0 }
+        months[mk] = rec
+    end
+    if field and hundredths and hundredths > 0 then
+        rec[field] = (rec[field] or 0) + hundredths
+    end
+    if kills and kills > 0 then
+        rec.k = (rec.k or 0) + kills
+    end
+    if chests and chests > 0 then
+        rec.t = (rec.t or 0) + chests
+    end
+    rec.r = math.max(Now(), (tonumber(rec.r) or 0) + 1)
+    maxRevCache = math.max(GetMaxRev(), rec.r)
+    MarkDirty(charName, mk)
+    ns:NotifySyncUpdated()
+end
+
+local function PurgeNonMembers()
+    local store = GetStore()
+    local roster = ns:GetRoster()
+    if not store or not roster or not roster.loaded or #roster.names < 5 then
+        return
+    end
+    local removed = false
+    for name in pairs(store.chars) do
+        if not roster.set[name] then
+            store.chars[name] = nil
+            removed = true
+        end
+    end
+    if removed then
+        maxRevCache = nil
+    end
+end
+
+------------------------------------------------------------------------
+-- Abgleich zwischen den Addons
+------------------------------------------------------------------------
+local collecting = false
+local bestRev, bestSender = 0, nil
+
+local function ParseNumber(text, minV, maxV)
+    local n = tonumber(text)
+    if not n or n ~= math.floor(n) or n < minV or n > maxV then
+        return nil
+    end
+    return n
+end
+
+local function HandleRecord(parts)
+    local name = parts[2]
+    if type(name) ~= "string" or name == "" or #name > 48 or not ns:IsGuildMember(name) then
+        return
+    end
+    local mk = ParseNumber(parts[3], 200001, 999912)
+    local rev = ParseNumber(parts[4], 1, Now() + MAX_FUTURE_TS)
+    if not mk or not rev or mk % 100 < 1 or mk % 100 > 12 then
+        return
+    end
+    local values = {}
+    for i = 5, 11 do
+        local v = ParseNumber(parts[i], 0, 100000000)
+        if not v then
+            return
+        end
+        values[#values + 1] = v
+    end
+    local store = GetStore()
+    if not store then
+        return
+    end
+    local months = store.chars[name]
+    if type(months) ~= "table" then
+        months = {}
+        store.chars[name] = months
+    end
+    local existing = months[mk]
+    if type(existing) == "table" and (tonumber(existing.r) or 0) >= rev then
+        return
+    end
+    -- 12. Feld (Truhen) fehlt bei älteren Addon-Versionen: dann den vorhandenen Wert behalten
+    local chests = parts[12] ~= nil and ParseNumber(parts[12], 0, 100000000) or nil
+    if parts[12] ~= nil and not chests then
+        return
+    end
+    if chests == nil then
+        chests = type(existing) == "table" and (existing.t or 0) or 0
+    end
+    months[mk] = {
+        r = rev, k = values[1], raid = values[2], world = values[3],
+        dungeon = values[4], open = values[5], pvp = values[6], bonus = values[7], t = chests,
+    }
+    maxRevCache = math.max(GetMaxRev(), rev)
+    ns:NotifySyncUpdated()
+end
+
+local function HandleHello(parts, _, _, sender)
+    local theirRev = tonumber(parts[2]) or 0
+    local mine = GetMaxRev()
+    if mine > theirRev and ns.Sync then
+        ns.Sync:After(math.random(1, 4), function()
+            ns.Sync:Enqueue("SBHAVE|" .. mine, "WHISPER", sender)
+        end)
+    end
+end
+
+local function HandleHave(parts, _, _, sender)
+    if not collecting then
+        return
+    end
+    local rev = tonumber(parts[2]) or 0
+    if rev > bestRev then
+        bestRev = rev
+        bestSender = sender
+    end
+end
+
+local function HandleReq(parts, _, _, sender)
+    local since = tonumber(parts[2]) or 0
+    local store = GetStore()
+    if not store or not ns.Sync then
+        return
+    end
+    for name, months in pairs(store.chars) do
+        for mk, rec in pairs(months) do
+            if type(rec) == "table" and (tonumber(rec.r) or 0) > since then
+                ns.Sync:Enqueue(SerializeRecord(name, mk, rec), "WHISPER", sender)
+            end
+        end
+    end
+end
+
+local function StartSync()
+    if not ns.Sync then
+        return
+    end
+    ns.Sync:RegisterHandler("SB", HandleRecord)
+    ns.Sync:RegisterHandler("SBHELLO", HandleHello)
+    ns.Sync:RegisterHandler("SBHAVE", HandleHave)
+    ns.Sync:RegisterHandler("SBREQ", HandleReq)
+
+    ns.Sync:After(math.random(20, 40), function()
+        collecting = true
+        bestRev = GetMaxRev()
+        bestSender = nil
+        ns.Sync:Enqueue("SBHELLO|" .. GetMaxRev(), "GUILD")
+        ns.Sync:After(3.0, function()
+            collecting = false
+            if bestSender then
+                ns.Sync:Enqueue("SBREQ|" .. GetMaxRev(), "WHISPER", bestSender)
+                bestSender = nil
+            end
+        end)
+    end)
+end
+
+------------------------------------------------------------------------
+-- Gruppen-Prüfung
+------------------------------------------------------------------------
+local function GroupInfo()
+    local total, guild = 0, 0
+    local function Check(unit)
+        if type(UnitExists) == "function" and UnitExists(unit) then
+            total = total + 1
+            local name = UnitName(unit)
+            if name and ns:IsGuildMember(name) then
+                guild = guild + 1
+            end
+        end
+    end
+    if type(IsInRaid) == "function" and IsInRaid() then
+        for i = 1, (GetNumGroupMembers and GetNumGroupMembers() or 0) do
+            Check("raid" .. i)
+        end
+    elseif type(IsInGroup) == "function" and IsInGroup() then
+        Check("player")
+        for i = 1, 4 do
+            Check("party" .. i)
+        end
+    else
+        Check("player")
+    end
+    return total, guild
+end
+
+local function ShareReached(total, guild, share)
+    return total > 0 and guild >= SB.RULES.minGuildForShare and (guild / total) >= share
+end
+
+local function InstanceType()
+    if type(IsInInstance) ~= "function" then
+        return nil
+    end
+    local inInstance, instanceType = IsInInstance()
+    if not inInstance then
+        return "none"
+    end
+    return instanceType
+end
+
+------------------------------------------------------------------------------------------------------------------------------------------
+-- Ereignisse im Spiel
+-- WoW Forever sperrt das Kampflog und liefert in Instanzen keine lesbaren NPC-IDs.
+-- Bosse werden daher wie in AchievementsClassic über die Begegnungs-ID erkannt
+-- (ENCOUNTER_END), Rares außerhalb von Instanzen über PARTY_KILL (NPCs.lua).
+------------------------------------------------------------------------
+local lastEncounter = {}
+local lastPvp = 0
+local killedGuids = {}
+local killedOrder = {}
+local questLevels = {}
+local encounterTrivial = nil
+
+local function Clock()
+    return type(GetTime) == "function" and GetTime() or Now()
+end
+
+local function IsSecret(value)
+    return type(_G.issecretvalue) == "function" and _G.issecretvalue(value) == true
+end
+
+-- Wie AchievementsClassic: während der Begegnung am Boss-Unit ablesen, ob er für den
+-- Spieler grau ist (nicht im Levelbereich). nil = nicht lesbar.
+local function ReadBossTriviality()
+    if type(UnitIsTrivial) ~= "function" or type(UnitExists) ~= "function" then
+        return
+    end
+    for index = 1, 5 do
+        local unit = "boss" .. index
+        local okExists, exists = pcall(UnitExists, unit)
+        if okExists and exists and not IsSecret(exists) then
+            local ok, trivial = pcall(UnitIsTrivial, unit)
+            if ok and trivial ~= nil and not IsSecret(trivial) then
+                encounterTrivial = (trivial == true)
+                return
+            end
+        end
+    end
+end
+
+local function OnEncounterStart()
+    encounterTrivial = nil
+    ReadBossTriviality()
+end
+
+local function OnEncounterEnd(encounterID, _, _, _, success)
+    if IsSecret(encounterID) or IsSecret(success) or success ~= 1 or type(encounterID) ~= "number" then
+        return
+    end
+    local trivial = encounterTrivial
+    encounterTrivial = nil
+    local me = OwnChar()
+    if not me then
+        return
+    end
+    local now = Clock()
+    if lastEncounter[encounterID] and now - lastEncounter[encounterID] < 30 then
+        return
+    end
+    local instanceType = InstanceType()
+    local R = SB.RULES
+    local info = ns.NPCs and ns.NPCs.encounters and ns.NPCs.encounters[encounterID]
+
+    if instanceType == "raid" then
+        local total, guild = GroupInfo()
+        if ShareReached(total, guild, R.raidShare) then
+            lastEncounter[encounterID] = now
+            AddPoints(me, "raid", R.points.raid, 1)
+        end
+    elseif instanceType == "party" then
+        local _, guild = GroupInfo()
+        if guild >= R.dungeonMinGuild then
+            lastEncounter[encounterID] = now
+            local points = (trivial == false) and R.points.dungeon or R.points.dungeonOutOfRange
+            AddPoints(me, "dungeon", points)
+        end
+    elseif instanceType == "none" and info and info.kind == "world" then
+        local total, guild = GroupInfo()
+        if ShareReached(total, guild, R.worldShare) then
+            lastEncounter[encounterID] = now
+            AddPoints(me, "world", R.points.world)
+        end
+    end
+end
+
+local function UpdateQuestLevels()
+    local function Put(questId, level)
+        questId = tonumber(questId)
+        level = tonumber(level)
+        if questId and questId > 0 and level and level > 0 then
+            questLevels[questId] = level
+        end
+    end
+    pcall(function()
+        if type(C_QuestLog) == "table" and type(C_QuestLog.GetNumQuestLogEntries) == "function"
+            and type(C_QuestLog.GetInfo) == "function" then
+            for i = 1, (C_QuestLog.GetNumQuestLogEntries() or 0) do
+                local info = C_QuestLog.GetInfo(i)
+                if type(info) == "table" and not info.isHeader then
+                    Put(info.questID, info.level)
+                end
+            end
+        elseif type(GetNumQuestLogEntries) == "function" and type(GetQuestLogTitle) == "function" then
+            for i = 1, (GetNumQuestLogEntries() or 0) do
+                local _, level, _, isHeader, _, _, _, questId = GetQuestLogTitle(i)
+                if not isHeader then
+                    Put(questId, level)
+                end
+            end
+        end
+    end)
+end
+
+local function OnQuestTurnedIn(questId)
+    local me = OwnChar()
+    if not me or InstanceType() ~= "none" then
+        return
+    end
+    local _, guild = GroupInfo()
+    local R = SB.RULES
+    if guild < R.openWorldMinGuild then
+        return
+    end
+    local factor = 1
+    local level = questLevels[tonumber(questId) or 0]
+    if level then
+        factor = math.min(1, level / R.maxLevel)
+    end
+    AddPoints(me, "open", Scale(R.points.quest, factor))
+end
+
+local function RememberKill(guid)
+    killedGuids[guid] = true
+    killedOrder[#killedOrder + 1] = guid
+    if #killedOrder > 200 then
+        local old = table.remove(killedOrder, 1)
+        killedGuids[old] = nil
+    end
+end
+
+-- Klassifizierung (elite/rare/...) wird am lebenden Gegner gelesen und je GUID gemerkt.
+-- Außerhalb von Instanzen sind die Einheiten lesbar; secret-Werte werden verworfen.
+local classByGuid = {}
+local classOrder = {}
+
+local function CacheUnit(unit)
+    if type(UnitGUID) ~= "function" or type(UnitClassification) ~= "function" then
+        return
+    end
+    local okG, guid = pcall(UnitGUID, unit)
+    if not okG or type(guid) ~= "string" or IsSecret(guid) or classByGuid[guid] then
+        return
+    end
+    if not guid:find("^Creature") and not guid:find("^Vehicle") then
+        return
+    end
+    local okC, class = pcall(UnitClassification, unit)
+    if not okC or type(class) ~= "string" or IsSecret(class) then
+        return
+    end
+    classByGuid[guid] = class
+    classOrder[#classOrder + 1] = guid
+    if #classOrder > 300 then
+        classByGuid[table.remove(classOrder, 1)] = nil
+    end
+end
+
+local function ReadClass(guid)
+    if not classByGuid[guid] then
+        for _, unit in ipairs({ "target", "focus", "mouseover" }) do
+            local ok, g = pcall(UnitGUID, unit)
+            if ok and g == guid then
+                CacheUnit(unit)
+            end
+        end
+    end
+    return classByGuid[guid]
+end
+
+local function OnUnitSeen(unit)
+    if InstanceType() == "none" and unit then
+        CacheUnit(unit)
+    end
+end
+
+-- PARTY_KILL (Angreifer-GUID, Ziel-GUID): nur außerhalb von Instanzen lesbar.
+local function OnPartyKill(_, targetGuid)
+    if IsSecret(targetGuid) or type(targetGuid) ~= "string" or killedGuids[targetGuid] then
+        return
+    end
+    if not targetGuid:find("^Creature") and not targetGuid:find("^Vehicle") then
+        return
+    end
+    local me = OwnChar()
+    if not me or InstanceType() ~= "none" then
+        return
+    end
+    local R = SB.RULES
+    local _, guild = GroupInfo()
+    if guild < R.openWorldMinGuild then
+        return
+    end
+    local npcId = tonumber((select(6, strsplit("-", targetGuid))))
+    local rares = ns.NPCs and ns.NPCs.rares
+    local rare = npcId and rares and rares[npcId]
+    local class = ReadClass(targetGuid)
+    classByGuid[targetGuid] = nil
+    if class == "worldboss" then
+        return -- Weltbosse zählen über die Begegnung
+    end
+    if (rare and rare.client ~= "tbc") or class == "rare" or class == "rareelite" then
+        RememberKill(targetGuid)
+        AddPoints(me, "open", R.points.rare)
+    elseif class == "elite" then
+        RememberKill(targetGuid)
+        AddPoints(me, "open", R.points.elite)
+    end
+end
+
+------------------------------------------------------------------------
+-- Schatztruhen (Zählweise wie AchievementsClassic)
+-- Nur Truhen aus der Liste ns.Chests (Chests.lua), nur Welt (außerhalb von Instanzen) und Dungeons,
+-- Lootquelle muss ein reines GameObject sein, kein Angeln. Gezählt wird erst, wenn wirklich
+-- etwas aus dem Lootfenster genommen wurde. Dieselbe Truhe zählt 60 Sekunden lang nur einmal.
+------------------------------------------------------------------------
+local pendingChest = nil
+local chestCounted = {}
+local CHEST_DEDUPE = 60
+
+local function ChestContext()
+    local inInstance, instanceType = false, nil
+    if type(IsInInstance) == "function" then
+        local ok, a, c = pcall(IsInInstance)
+        if ok then
+            inInstance, instanceType = a, c
+        end
+    end
+    if not inInstance or instanceType == "none" then
+        return true
+    end
+    return instanceType == "party" -- Raids, Arenen und Schlachtfelder zählen nicht
+end
+
+local function LootSourceGameObject()
+    if type(GetLootSourceInfo) ~= "function" or type(GetNumLootItems) ~= "function" then
+        return nil
+    end
+    local firstGameObject, sawOther = nil, false
+    for slot = 1, (GetNumLootItems() or 0) do
+        local values = { GetLootSourceInfo(slot) }
+        for i = 1, #values, 2 do
+            local guid = values[i]
+            if type(guid) == "string" and not IsSecret(guid) and guid ~= "" then
+                if guid:find("^GameObject") then
+                    firstGameObject = firstGameObject or guid
+                else
+                    sawOther = true
+                end
+            end
+        end
+    end
+    if sawOther then
+        return nil
+    end
+    return firstGameObject
+end
+
+local function OnLootOpened()
+    pendingChest = nil
+    if not ChestContext() or not OwnChar() then
+        return
+    end
+    if type(IsFishingLoot) == "function" and IsFishingLoot() then
+        return
+    end
+    local ok, guid = pcall(LootSourceGameObject)
+    if not ok or not guid then
+        return
+    end
+    local entry = tonumber(guid:match("^GameObject%-%d+%-%d+%-%d+%-%d+%-(%d+)%-"))
+    local chests = ns.Chests
+    if not entry or not chests or not chests[entry] then
+        return
+    end
+    local now = Now()
+    local last = chestCounted[guid]
+    if last and now - last <= CHEST_DEDUPE then
+        return
+    end
+    pendingChest = { guid = guid, time = Clock() }
+end
+
+local function CountPendingChest()
+    local pending = pendingChest
+    if not pending or Clock() - pending.time > 10 then
+        pendingChest = nil
+        return
+    end
+    pendingChest = nil
+    local me = OwnChar()
+    if not me then
+        return
+    end
+    chestCounted[pending.guid] = Now()
+    AddPoints(me, nil, nil, nil, 1)
+end
+
+local function OnLootClosed()
+    if pendingChest then
+        local token = pendingChest
+        if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+            C_Timer.After(0.5, function()
+                if pendingChest == token then
+                    pendingChest = nil
+                end
+            end)
+        else
+            pendingChest = nil
+        end
+    end
+end
+
+-- Eigene Beutemeldung? Bei nicht lesbarem Text gilt sie als eigen, da nur nach dem Öffnen einer Truhe geprüft wird.
+local function OnChatLoot(message)
+    if not pendingChest then
+        return
+    end
+    local ok, own = pcall(function()
+        if type(message) ~= "string" then
+            return true
+        end
+        local pattern = LOOT_ITEM_SELF
+        if type(pattern) ~= "string" then
+            return false
+        end
+        pattern = "^" .. pattern:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%%%s", ".+") .. "$"
+        return message:match(pattern) ~= nil
+    end)
+    if not ok or own then
+        CountPendingChest()
+    end
+end
+
+local function OnPvpMatchComplete(winner)
+    local me = OwnChar()
+    if not me or InstanceType() ~= "pvp" then
+        return
+    end
+    local now = Clock()
+    if now - lastPvp < 60 then
+        return
+    end
+    local R = SB.RULES
+    local total, guild = GroupInfo()
+    if not ShareReached(total, guild, R.pvpShare) then
+        return
+    end
+    local faction = type(UnitFactionGroup) == "function" and UnitFactionGroup("player") or nil
+    local mine = (faction == "Horde" and 0) or (faction == "Alliance" and 1) or nil
+    if mine == nil or (winner ~= 0 and winner ~= 1) then
+        return
+    end
+    lastPvp = now
+    if winner == mine then
+        AddPoints(me, "pvp", R.points.pvpWin)
+    else
+        AddPoints(me, "pvp", R.points.pvpLoss)
+    end
+end
+
+-- Rang-Bonus: einmal pro Monat und Main, beim ersten Login im Monat
+local bonusPending = true
+
+local function TryBonus()
+    if not bonusPending then
+        return
+    end
+    local me = OwnChar()
+    local store = GetStore()
+    if not me or not store or type(ns.GetMemberItems) ~= "function" then
+        return
+    end
+    local item
+    for _, candidate in ipairs(ns:GetMemberItems() or {}) do
+        if candidate.main == me then
+            item = candidate
+            break
+        end
+        for _, name in ipairs(candidate.otherTwinks or {}) do
+            if name == me then
+                item = candidate
+                break
+            end
+        end
+        if item then
+            break
+        end
+    end
+    if not item then
+        return
+    end
+    bonusPending = false
+    if not SB.RULES.bonusRanks[item.rank or ""] then
+        return
+    end
+    local year, month = CurrentYearMonth()
+    local mk = MonthKey(year, month)
+    local chars = { item.main }
+    for _, name in ipairs(item.otherTwinks or {}) do
+        chars[#chars + 1] = name
+    end
+    for _, name in ipairs(chars) do
+        local rec = store.chars[name] and store.chars[name][mk]
+        if type(rec) == "table" and (rec.bonus or 0) > 0 then
+            return
+        end
+    end
+    AddPoints(me, "bonus", SB.RULES.points.bonus)
+end
+
+local eventFrame
+
+local function StartEvents()
+    eventFrame = CreateFrame("Frame")
+    for _, event in ipairs({
+        "ENCOUNTER_START", "ENCOUNTER_END", "PARTY_KILL", "QUEST_TURNED_IN", "QUEST_LOG_UPDATE",
+        "QUEST_ACCEPTED", "PVP_MATCH_COMPLETE", "PLAYER_ENTERING_WORLD",
+        "LOOT_OPENED", "LOOT_CLOSED", "LOOT_SLOT_CLEARED", "CHAT_MSG_LOOT", "CHAT_MSG_MONEY",
+        "PLAYER_TARGET_CHANGED", "PLAYER_FOCUS_CHANGED", "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED",
+    }) do
+        pcall(eventFrame.RegisterEvent, eventFrame, event)
+    end
+    eventFrame:SetScript("OnEvent", function(_, event, ...)
+        if event == "ENCOUNTER_START" then
+            OnEncounterStart()
+        elseif event == "ENCOUNTER_END" then
+            OnEncounterEnd(...)
+        elseif event == "PARTY_KILL" then
+            OnPartyKill(...)
+        elseif event == "LOOT_OPENED" then
+            OnLootOpened()
+        elseif event == "LOOT_CLOSED" then
+            OnLootClosed()
+        elseif event == "LOOT_SLOT_CLEARED" or event == "CHAT_MSG_MONEY" then
+            CountPendingChest()
+        elseif event == "CHAT_MSG_LOOT" then
+            OnChatLoot(...)
+        elseif event == "PLAYER_TARGET_CHANGED" then
+            OnUnitSeen("target")
+        elseif event == "PLAYER_FOCUS_CHANGED" then
+            OnUnitSeen("focus")
+        elseif event == "UPDATE_MOUSEOVER_UNIT" then
+            OnUnitSeen("mouseover")
+        elseif event == "NAME_PLATE_UNIT_ADDED" then
+            OnUnitSeen((...))
+        elseif event == "QUEST_TURNED_IN" then
+            OnQuestTurnedIn(...)
+        elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "PLAYER_ENTERING_WORLD" then
+            UpdateQuestLevels()
+        elseif event == "PVP_MATCH_COMPLETE" then
+            OnPvpMatchComplete(...)
+        end
+    end)
+
+    ns:RegisterRosterListener(function()
+        PurgeNonMembers()
+        TryBonus()
+    end)
+end
+
+------------------------------------------------------------------------
+-- Auswertung für die Anzeige
+------------------------------------------------------------------------
+local blizzTotals
+
+local function GetBlizzTotals()
+    if blizzTotals then
+        return blizzTotals
+    end
+    blizzTotals = {}
+    local data = ns.BlizzData
+    if type(data) == "table" and type(data.raids) == "table" then
+        for _, raid in ipairs(data.raids) do
+            for _, boss in ipairs(type(raid) == "table" and raid.bosses or {}) do
+                for _, player in ipairs(type(boss) == "table" and boss.players or {}) do
+                    if type(player) == "table" and type(player.name) == "string" then
+                        blizzTotals[player.name] = (blizzTotals[player.name] or 0) + (tonumber(player.kills) or 0)
+                    end
+                end
+            end
+        end
+    end
+    return blizzTotals
+end
+
+local function BlizzMonthKey()
+    local stamp = ns.BlizzData and tonumber(ns.BlizzData.generatedAt)
+    if stamp then
+        local t = date("*t", stamp)
+        return MonthKey(t.year, t.month)
+    end
+    return 0
+end
+
+-- Jeder Charakter zählt für sich (Twinks werden nicht dem Main zugerechnet).
+local function BuildCharMap()
+    local map = {}
+    local roster = ns:GetRoster()
+    if roster and roster.loaded then
+        for name in pairs(roster.set) do
+            map[name] = {
+                main = name,
+                class = roster.class and roster.class[name],
+                isOnline = roster.online and roster.online[name] == true,
+            }
+        end
+    end
+    return map
+end
+
+-- Charaktere von Spielern, die das Addon haben (Main oder ein Twink wurde als Addon-Nutzer gesehen
+-- oder ist der eigene Charakter).
+local function BuildAddonChars()
+    local set = {}
+    local seen = type(AeternumDB) == "table" and AeternumDB.addonUsers or {}
+    local own = ns:GetOwnName()
+    local function HasAddon(name)
+        return name == own or (type(seen) == "table" and seen[name] ~= nil)
+    end
+    local items = type(ns.GetMemberItems) == "function" and ns:GetMemberItems() or {}
+    for _, item in ipairs(items or {}) do
+        local chars = { item.main }
+        for _, twink in ipairs(item.otherTwinks or {}) do
+            chars[#chars + 1] = twink
+        end
+        local any = false
+        for _, name in ipairs(chars) do
+            if HasAddon(name) then
+                any = true
+                break
+            end
+        end
+        if any then
+            for _, name in ipairs(chars) do
+                set[name] = true
+            end
+        end
+    end
+    for name in pairs(type(seen) == "table" and seen or {}) do
+        set[name] = true
+    end
+    if own then
+        set[own] = true
+    end
+    return set
+end
+
+local function PeriodMatches(mk, mode, year, month)
+    if mode == "month" then
+        return mk == MonthKey(year, month)
+    elseif mode == "year" then
+        return math.floor(mk / 100) == year
+    end
+    return true
+end
+
+-- Liefert sortierte Zeilen { item, value, cats } für Teil-Tab, Modus und Zeitraum
+local function Aggregate(sub, mode, year, month)
+    local store = GetStore()
+    local map = BuildCharMap()
+    local byItem = {}
+
+    local function Entry(item)
+        local e = byItem[item]
+        if not e then
+            e = { item = item, value = 0, cats = {} }
+            byItem[item] = e
+        end
+        return e
+    end
+
+    if store then
+        local addonKills = {}
+        for name, months in pairs(store.chars) do
+            local item = map[name]
+            if item then
+                for mk, rec in pairs(months) do
+                    if type(rec) == "table" and PeriodMatches(mk, mode, year, month) then
+                        addonKills[name] = (addonKills[name] or 0) + (rec.k or 0)
+                        if sub == "chest" then
+                            local count = rec.t or 0
+                            if count > 0 then
+                                local e = Entry(item)
+                                e.value = e.value + count
+                            end
+                        elseif sub ~= "raid" then
+                            local e = Entry(item)
+                            for _, cat in ipairs(CATEGORIES) do
+                                local v = rec[cat.key] or 0
+                                if v > 0 then
+                                    e.cats[cat.key] = (e.cats[cat.key] or 0) + v
+                                    e.value = e.value + v
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if sub == "guild" then
+            -- Blizzard-Kills ergänzen die Raid-Punkte, aber nur für Spieler mit Addon.
+            if PeriodMatches(BlizzMonthKey(), mode, year, month) then
+                local addonChars = BuildAddonChars()
+                for name, count in pairs(GetBlizzTotals()) do
+                    local item = map[name]
+                    local extra = count - (addonKills[name] or 0)
+                    if item and addonChars[name] and extra > 0 then
+                        local e = Entry(item)
+                        local pts = extra * SB.RULES.points.raid
+                        e.cats.raid = (e.cats.raid or 0) + pts
+                        e.value = e.value + pts
+                    end
+                end
+            end
+        elseif sub == "raid" then
+            -- Blizzard-Daten haben kein Kill-Datum: sie zählen im Monat ihrer Erstellung (generatedAt).
+            local blizz = PeriodMatches(BlizzMonthKey(), mode, year, month) and GetBlizzTotals() or nil
+            local perChar = {}
+            for name, count in pairs(addonKills) do
+                perChar[name] = count
+            end
+            if blizz then
+                for name, count in pairs(blizz) do
+                    if map[name] and count > (perChar[name] or 0) then
+                        perChar[name] = count
+                    end
+                end
+            end
+            for name, count in pairs(perChar) do
+                if count > 0 then
+                    Entry(map[name]).value = Entry(map[name]).value + count
+                end
+            end
+        end
+    end
+
+    local rows = {}
+    for _, e in pairs(byItem) do
+        if e.value > 0 then
+            rows[#rows + 1] = e
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.value ~= b.value then
+            return a.value > b.value
+        end
+        return ns:LowerUTF8(a.item.main) < ns:LowerUTF8(b.item.main)
+    end)
+    return rows
+end
+
+-- Monate mit Daten (absteigend), nur Schlüssel
+local function CollectMonths()
+    local store = GetStore()
+    local set = {}
+    if store then
+        for _, months in pairs(store.chars) do
+            for mk in pairs(months) do
+                set[mk] = true
+            end
+        end
+    end
+    local list = {}
+    for mk in pairs(set) do
+        list[#list + 1] = mk
+    end
+    table.sort(list, function(a, b) return a > b end)
+    return list
+end
+
+local function CollectYears()
+    local seen, list = {}, {}
+    for _, mk in ipairs(CollectMonths()) do
+        local y = math.floor(mk / 100)
+        if not seen[y] then
+            seen[y] = true
+            list[#list + 1] = y
+        end
+    end
+    return list
+end
+
+------------------------------------------------------------------------
+-- Oberfläche
+------------------------------------------------------------------------
+local ROW_HEIGHT = 26
+local WHITE = "Interface\\Buttons\\WHITE8x8"
+local GAP = 8
+local COIN_TEXTURES = {
+    [1] = "Interface\\MoneyFrame\\UI-GoldIcon",
+    [2] = "Interface\\MoneyFrame\\UI-SilverIcon",
+    [3] = "Interface\\MoneyFrame\\UI-CopperIcon",
+}
+
+local rootFrame, noteText, descText
+local subButtons = {}
+local panels = {}
+local currentRootWidth = 854
+
+local state = { sub = "guild" }
+
+local SUB_DESCRIPTIONS = {
+    guild = "Punkte für gemeinsame Aktivitäten: Bosse (Dungeons, Raids), Elites, Rares, Quests, Schlachtfelder und Rang-Bonus, je Charakter.",
+    raid = "Boss-Kills in Schlachtzügen mit mindestens 80 % Gildenmitgliedern, je Charakter.",
+    chest = "Geplünderte Schatztruhen in der offenen Welt und in Dungeons, je Charakter.",
+}
+
+local SUBS = {
+    { key = "guild", label = "Gildenscore", width = 120 },
+    { key = "raid", label = "Raidscore", width = 110 },
+    { key = "chest", label = "Schatzjäger", width = 120 },
+}
+
+local function StyleTabLike(btn, active)
+    if active then
+        btn.bg:SetVertexColor(0.30, 0.34, 0.31, 1)
+        btn.bar:SetHeight(3)
+        btn.bar:SetVertexColor(0.66, 0.70, 0.58, 1)
+        btn.label:SetTextColor(0.93, 0.94, 0.89)
+    else
+        btn.bg:SetVertexColor(0.14, 0.17, 0.16, 1)
+        btn.bar:SetHeight(ns:PixelSize(btn.bar))
+        btn.bar:SetVertexColor(0.29, 0.33, 0.31, 0.80)
+        btn.label:SetTextColor(0.64, 0.67, 0.60)
+    end
+end
+
+local function CreateTabLikeButton(parent, text, width, height)
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(width, height or 24)
+    btn:RegisterForClicks("LeftButtonUp")
+
+    btn.bg = btn:CreateTexture(nil, "BACKGROUND")
+    btn.bg:SetTexture(WHITE)
+    btn.bg:SetAllPoints(btn)
+
+    local function Edge()
+        local t = btn:CreateTexture(nil, "BORDER")
+        t:SetTexture(WHITE)
+        t:SetVertexColor(0.29, 0.33, 0.31, 0.80)
+        return t
+    end
+    local top = Edge()
+    local px = ns:PixelSize(top)
+    top:SetHeight(px)
+    top:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
+    top:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
+    local left = Edge()
+    left:SetWidth(px)
+    left:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
+    left:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
+    local right = Edge()
+    right:SetWidth(px)
+    right:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
+    right:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
+
+    btn.bar = btn:CreateTexture(nil, "BORDER")
+    btn.bar:SetTexture(WHITE)
+    btn.bar:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
+    btn.bar:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
+
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE)
+    hl:SetVertexColor(1, 1, 1, 0.08)
+    hl:SetAllPoints(btn)
+
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    btn.label:SetText(text)
+    return btn
+end
+
+local function MonthKeyString(mk)
+    local y, m = SplitMonthKey(mk)
+    return string.format("%d-%02d", y, m)
+end
+
+local function MonthOptions()
+    local cy, cm = CurrentYearMonth()
+    local current = MonthKey(cy, cm)
+    local options = {}
+    for _, mk in ipairs(CollectMonths()) do
+        if mk ~= current then
+            local y, m = SplitMonthKey(mk)
+            options[#options + 1] = { key = MonthKeyString(mk), label = string.format("%s %d", MONTH_NAMES[m], y) }
+        end
+    end
+    return options
+end
+
+local function YearOptions()
+    local cy = CurrentYearMonth()
+    local options = {}
+    for _, y in ipairs(CollectYears()) do
+        if y ~= cy then
+            options[#options + 1] = { key = tostring(y), label = tostring(y) }
+        end
+    end
+    return options
+end
+
+local function GetRow(panel, index)
+    local row = panel.rowPool[index]
+    if row then
+        return row
+    end
+    row = CreateFrame("Button", nil, panel.scrollChild)
+    row:SetHeight(ROW_HEIGHT)
+    row:RegisterForClicks("LeftButtonUp")
+
+    row.bg = row:CreateTexture(nil, "BACKGROUND")
+    row.bg:SetTexture(WHITE)
+    row.bg:SetAllPoints(row)
+
+    row.hl = row:CreateTexture(nil, "HIGHLIGHT")
+    row.hl:SetTexture(WHITE)
+    row.hl:SetVertexColor(0.66, 0.70, 0.58, 0.14)
+    row.hl:SetAllPoints(row)
+
+    row.sep = row:CreateTexture(nil, "ARTWORK")
+    row.sep:SetTexture(WHITE)
+    row.sep:SetVertexColor(0.55, 0.60, 0.52, 0.28)
+    row.sep:SetHeight(ns:PixelSize(row.sep))
+    row.sep:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+    row.sep:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
+
+    row.rankText = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    row.rankText:SetPoint("LEFT", row, "LEFT", 4, 0)
+    row.rankText:SetWidth(24)
+    row.rankText:SetJustifyH("CENTER")
+
+    -- Platz 1 bis 3: Gold-, Silber- und Kupfermünze des Spiels, die Zahl liegt darüber
+    row.coin = row:CreateTexture(nil, "ARTWORK")
+    row.coin:SetSize(20, 20)
+    row.coin:SetPoint("CENTER", row.rankText, "CENTER", 0, 0)
+    row.coin:Hide()
+
+    row.valueText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.valueText:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+    row.valueText:SetWidth(58)
+    row.valueText:SetJustifyH("RIGHT")
+
+    row.nameText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.nameText:SetPoint("LEFT", row.rankText, "RIGHT", 2, 0)
+    row.nameText:SetPoint("RIGHT", row.valueText, "LEFT", -4, 0)
+    row.nameText:SetJustifyH("LEFT")
+    row.nameText:SetWordWrap(false)
+
+    row:SetScript("OnClick", function(self)
+        if state.sub ~= "guild" or not self.mainName then
+            return
+        end
+        panel.expanded = (panel.expanded ~= self.mainName) and self.mainName or nil
+        panel.Refresh()
+    end)
+
+    panel.rowPool[index] = row
+    return row
+end
+
+-- Zeitraum des Panels: Auswahl (year/month) oder aktueller Zeitraum
+local function PanelPeriod(panel)
+    local cy, cm = CurrentYearMonth()
+    if panel.mode == "month" then
+        return panel.selYear or cy, panel.selMonth or cm
+    elseif panel.mode == "year" then
+        return panel.selYear or cy, cm
+    end
+    return cy, cm
+end
+
+local function PanelTitle(panel)
+    local y, m = PanelPeriod(panel)
+    if panel.mode == "month" then
+        return string.format("Monat · %s %d", MONTH_NAMES[m], y)
+    elseif panel.mode == "year" then
+        return string.format("Jahr · %d", y)
+    end
+    return "Gesamt"
+end
+
+local function RefreshPanel(panel)
+    local year, month = PanelPeriod(panel)
+    local rows = Aggregate(state.sub, panel.mode, year, month)
+    panel.rowCount = #rows
+    panel.title:SetText(PanelTitle(panel))
+    panel.valueHeader:SetText(state.sub == "raid" and "Kills" or (state.sub == "chest" and "Truhen" or "Punkte"))
+
+    if panel.dropdown then
+        if panel.mode == "month" then
+            panel.dropdown:SetValue(panel.selYear and MonthKeyString(MonthKey(panel.selYear, panel.selMonth)) or nil)
+        else
+            panel.dropdown:SetValue(panel.selYear and tostring(panel.selYear) or nil)
+        end
+    end
+
+    local displayed = 0
+    local function Fill(row, rank, name, value, r, g, b, alpha, sub)
+        displayed = displayed + 1
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", panel.scrollChild, "TOPLEFT", 0, -(displayed - 1) * ROW_HEIGHT)
+        row:SetPoint("TOPRIGHT", panel.scrollChild, "TOPRIGHT", 0, -(displayed - 1) * ROW_HEIGHT)
+        row.rankText:SetText(rank)
+        local place = tonumber(rank)
+        local coin = (not sub and place) and COIN_TEXTURES[place] or nil
+        if coin then
+            row.coin:SetTexture(coin)
+            row.coin:Show()
+            row.rankText:SetTextColor(0.12, 0.08, 0.02)
+        else
+            row.coin:Hide()
+            row.rankText:SetTextColor(0.55, 0.59, 0.50)
+        end
+        row.nameText:SetText(name)
+        row.nameText:SetTextColor(r, g, b)
+        row.nameText:SetAlpha(alpha)
+        row.valueText:SetText(value)
+        row.valueText:SetTextColor(sub and 0.75 or 0.87, sub and 0.78 or 0.89, sub and 0.70 or 0.83)
+        row.bg:SetVertexColor(0.66, 0.70, 0.58, sub and 0.09 or 0)
+        row:Show()
+    end
+
+    local place, previousValue = 0, nil
+    for position, entry in ipairs(rows) do
+        -- Gleiche Punkte teilen sich den Platz, die Plätze folgen lückenlos (1, 1, 2, 3, ...)
+        if entry.value ~= previousValue then
+            place = place + 1
+            previousValue = entry.value
+        end
+        local item = entry.item
+        local row = GetRow(panel, displayed + 1)
+        row.mainName = item.main
+        local r, g, b = ns:GetClassColor(item.class, nil, 0.87, 0.89, 0.83)
+        local valueText = (state.sub == "guild") and FormatPoints(entry.value) or tostring(entry.value)
+        local open = state.sub == "guild" and panel.expanded == item.main
+        Fill(row, tostring(place), (open and "v " or "") .. item.main, valueText, r, g, b, item.isOnline and 1 or 0.6, false)
+
+        if open then
+            for _, cat in ipairs(CATEGORIES) do
+                local v = entry.cats[cat.key]
+                if v and v > 0 then
+                    local subRow = GetRow(panel, displayed + 1)
+                    subRow.mainName = nil
+                    Fill(subRow, "", cat.label, FormatPoints(v), 0.75, 0.78, 0.70, 1, true)
+                end
+            end
+        end
+    end
+
+    for i = displayed + 1, #panel.rowPool do
+        panel.rowPool[i]:Hide()
+    end
+    panel.scrollChild:SetHeight(math.max(1, displayed * ROW_HEIGHT))
+    panel.emptyText:SetShown(#rows == 0)
+end
+
+local function RefreshList()
+    if not rootFrame then
+        return
+    end
+    for _, btn in ipairs(subButtons) do
+        StyleTabLike(btn, btn.key == state.sub)
+    end
+    if SB.Info then
+        SB.Info.Refresh()
+    end
+    for _, panel in ipairs(panels) do
+        RefreshPanel(panel)
+    end
+    descText:SetText(SUB_DESCRIPTIONS[state.sub] or "")
+    if state.sub == "raid" then
+        noteText:SetText("Je Charakter der höhere Wert aus Addon- und Blizzard-Daten. Blizzard-Daten zählen im Monat ihrer Erstellung.")
+    elseif state.sub == "chest" then
+        noteText:SetText("Geplünderte Schatztruhen je Charakter, gezählt wie in AchievementsClassic.")
+    else
+        noteText:SetText("Klick auf eine Zeile zeigt die Aufschlüsselung nach Kategorie.")
+    end
+    if ns.UI and type(ns.UI.SetHeaderStats) == "function" then
+        local total = panels[3]
+        ns.UI:SetHeaderStats("scoreboard", string.format("Spieler mit Punkten: %d", total and total.rowCount or 0))
+    end
+end
+
+local function LayoutPanels()
+    if not rootFrame or #panels == 0 then
+        return
+    end
+    local width = math.floor(((currentRootWidth - 2 * GAP) / 3) + 0.5)
+    if width < 150 then
+        width = 150
+    end
+    for _, panel in ipairs(panels) do
+        panel.frame:SetWidth(width)
+        panel.scrollChild:SetWidth(math.max(1, width - 34))
+    end
+end
+
+local PANEL_DEFS = {
+    { mode = "month", allLabel = "Aktueller Monat" },
+    { mode = "year", allLabel = "Aktuelles Jahr" },
+    { mode = "total" },
+}
+
+local function BuildPanel(parent, def, index)
+    local panel = { mode = def.mode, rowPool = {}, rowCount = 0 }
+    panel.Refresh = function() RefreshPanel(panel) end
+
+    local template = BackdropTemplateMixin and "BackdropTemplate" or nil
+    local frame = CreateFrame("Frame", nil, parent, template)
+    frame:SetWidth(280)
+    frame:SetPoint("TOPLEFT", index == 1 and parent or panels[index - 1].frame,
+        index == 1 and "TOPLEFT" or "TOPRIGHT", index == 1 and 0 or GAP, index == 1 and -72 or 0)
+    frame:SetPoint("BOTTOMLEFT", index == 1 and parent or panels[index - 1].frame,
+        index == 1 and "BOTTOMLEFT" or "BOTTOMRIGHT", index == 1 and 0 or GAP, index == 1 and 22 or 0)
+    if type(frame.SetBackdrop) == "function" then
+        frame:SetBackdrop({
+            bgFile = WHITE,
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        frame:SetBackdropColor(0.09, 0.11, 0.10, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(frame, 0.09, 0.11, 0.10)
+        frame:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+    end
+    panel.frame = frame
+
+    panel.title = frame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    panel.title:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -11)
+    panel.title:SetTextColor(0.93, 0.94, 0.89)
+    panel.title:SetJustifyH("LEFT")
+
+    if def.mode ~= "total" then
+        local getOptions = def.mode == "month" and MonthOptions or YearOptions
+        panel.dropdown = ns.UI:CreateDropdown(frame, 118, def.allLabel, nil, getOptions, function(key)
+            if def.mode == "month" then
+                if key then
+                    local y, m = key:match("^(%d+)-(%d+)$")
+                    panel.selYear, panel.selMonth = tonumber(y), tonumber(m)
+                else
+                    panel.selYear, panel.selMonth = nil, nil
+                end
+            else
+                panel.selYear = key and tonumber(key) or nil
+            end
+            panel.expanded = nil
+            RefreshPanel(panel)
+        end)
+        panel.dropdown:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -8, -6)
+    end
+
+    local HEADER_TOP = -34
+    local header = CreateFrame("Frame", nil, frame)
+    header:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, HEADER_TOP)
+    header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -28, HEADER_TOP)
+    header:SetHeight(20)
+
+    local function HeaderText(text, justify)
+        local fs = header:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        fs:SetJustifyH(justify)
+        fs:SetWordWrap(false)
+        fs:SetText(text)
+        fs:SetTextColor(0.66, 0.70, 0.58)
+        return fs
+    end
+    local rankHeader = HeaderText("#", "LEFT")
+    rankHeader:SetPoint("LEFT", header, "LEFT", 4, 0)
+    rankHeader:SetWidth(24)
+    panel.valueHeader = HeaderText("Punkte", "RIGHT")
+    panel.valueHeader:SetPoint("RIGHT", header, "RIGHT", -4, 0)
+    panel.valueHeader:SetWidth(58)
+    local nameHeader = HeaderText("Charakter", "LEFT")
+    nameHeader:SetPoint("LEFT", rankHeader, "RIGHT", 2, 0)
+    nameHeader:SetPoint("RIGHT", panel.valueHeader, "LEFT", -4, 0)
+
+    local line = frame:CreateTexture(nil, "ARTWORK")
+    line:SetTexture(WHITE)
+    line:SetVertexColor(0.29, 0.33, 0.31, 0.75)
+    line:SetHeight(ns:PixelSize(line))
+    line:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -1)
+    line:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, -1)
+
+    local scroll = CreateFrame("ScrollFrame", "AeternumScoreboardScroll" .. index, frame, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, HEADER_TOP - 23)
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -28, 6)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+        local current = self:GetVerticalScroll() or 0
+        local maxScroll = self:GetVerticalScrollRange() or 0
+        local nextScroll = current - (delta * ROW_HEIGHT * 3)
+        if nextScroll < 0 then
+            nextScroll = 0
+        elseif nextScroll > maxScroll then
+            nextScroll = maxScroll
+        end
+        self:SetVerticalScroll(nextScroll)
+    end)
+    panel.scrollFrame = scroll
+
+    panel.scrollChild = CreateFrame("Frame", nil, scroll)
+    panel.scrollChild:SetSize(246, 1)
+    scroll:SetScrollChild(panel.scrollChild)
+
+    panel.emptyText = frame:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    panel.emptyText:SetPoint("CENTER", frame, "CENTER", -10, 0)
+    panel.emptyText:SetWidth(200)
+    panel.emptyText:SetText("Noch keine Punkte.")
+    panel.emptyText:Hide()
+
+    return panel
+end
+
+local function Build(parent)
+    rootFrame = parent
+
+    for i, def in ipairs(SUBS) do
+        local btn = CreateTabLikeButton(parent, def.label, def.width, 26)
+        btn.key = def.key
+        if i == 1 then
+            btn:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -6)
+        else
+            btn:SetPoint("LEFT", subButtons[i - 1], "RIGHT", 4, 0)
+        end
+        btn:SetScript("OnClick", function(self)
+            state.sub = self.key
+            for _, panel in ipairs(panels) do
+                panel.expanded = nil
+            end
+            ns:SetFilterString("scoreboard", "sub", self.key)
+            RefreshList()
+        end)
+        subButtons[i] = btn
+    end
+
+    local savedSub = ns:GetFilterString("scoreboard", "sub")
+    if savedSub == "guild" or savedSub == "raid" or savedSub == "chest" then
+        state.sub = savedSub
+    end
+
+    for i, def in ipairs(PANEL_DEFS) do
+        panels[i] = BuildPanel(parent, def, i)
+    end
+
+    if SB.Info then
+        SB.Info.Build(parent, function() return state.sub end)
+    end
+
+    descText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    descText:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -38)
+    descText:SetWidth(math.max(100, currentRootWidth - 8))
+    descText:SetHeight(30)
+    descText:SetWordWrap(true)
+    descText:SetJustifyH("LEFT")
+    descText:SetJustifyV("TOP")
+    descText:SetSpacing(2)
+    descText:SetTextColor(0.75, 0.78, 0.70)
+
+    noteText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    noteText:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 2, 4)
+    noteText:SetTextColor(0.55, 0.59, 0.50)
+
+    parent:SetScript("OnSizeChanged", function(_, width)
+        if width and width > 0 then
+            currentRootWidth = width
+            descText:SetWidth(math.max(100, width - 8))
+            LayoutPanels()
+        end
+    end)
+    local w = parent.GetWidth and parent:GetWidth() or 0
+    if w and w > 0 then
+        currentRootWidth = w
+    end
+    LayoutPanels()
+
+    ns:RegisterSyncListener(function()
+        if rootFrame and rootFrame:IsVisible() then
+            RefreshList()
+        end
+    end)
+    ns:RegisterRosterListener(function()
+        if rootFrame and rootFrame:IsVisible() then
+            RefreshList()
+        end
+    end)
+
+    RefreshList()
+end
+
+local function OnShow()
+    if rootFrame then
+        local w = rootFrame:GetWidth() or 0
+        if w > 0 then
+            currentRootWidth = w
+        end
+        LayoutPanels()
+    end
+    RefreshList()
+end
+
+-- Start der Erfassung und des Abgleichs, sobald das Addon initialisiert ist
+local started = false
+
+local function TryStart(tries)
+    if started then
+        return
+    end
+    if ns.initialized then
+        started = true
+        GetStore()
+        StartEvents()
+        StartSync()
+    elseif tries < 60 and type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(5, function()
+            TryStart(tries + 1)
+        end)
+    end
+end
+
+local starter = CreateFrame("Frame")
+starter:RegisterEvent("PLAYER_LOGIN")
+starter:SetScript("OnEvent", function(self)
+    self:UnregisterEvent("PLAYER_LOGIN")
+    TryStart(0)
+end)
+
+-- Zugriff für Tests und Fehlersuche
+SB.Debug = {
+    state = state,
+    InfoText = function() return SB.Info.GetText(state.sub) end,
+    TryBonus = TryBonus,
+    HandleRecord = HandleRecord,
+    HandleHello = HandleHello,
+    HandleReq = HandleReq,
+    SerializeRecord = SerializeRecord,
+    Aggregate = Aggregate,
+    Refresh = function() RefreshList() end,
+    OnEncounterEnd = OnEncounterEnd,
+    OnQuestTurnedIn = OnQuestTurnedIn,
+    OnPartyKill = OnPartyKill,
+    OnEncounterStart = OnEncounterStart,
+    OnPvpMatchComplete = OnPvpMatchComplete,
+    PurgeNonMembers = PurgeNonMembers,
+    panels = panels,
+    rowTexts = function(index)
+        local out = {}
+        local panel = panels[index or 1]
+        for _, row in ipairs(panel and panel.rowPool or {}) do
+            if row:IsShown() then
+                out[#out + 1] = row.rankText:GetText() .. "|" .. row.nameText:GetText() .. "|" .. row.valueText:GetText()
+            end
+        end
+        return out
+    end,
+}
+
+ns:RegisterModule({
+    id = "scoreboard",
+    title = "Scoreboard",
+    order = 27,
+    Build = Build,
+    OnShow = OnShow,
+})
