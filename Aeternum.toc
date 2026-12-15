@@ -11,6 +11,7 @@ Core.lua
 Roster.lua
 Sync.lua
 Professions.lua
+VersionCheck.lua
 Data.lua
 Blizzdata.lua
 UI\MainFrame.lua
