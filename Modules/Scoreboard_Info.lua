@@ -74,11 +74,10 @@ local function BuildBlocks(sub)
         rows = {
             { "Raid-Boss", FormatPoints(P.raid), string.format("mind. %s Gildenmitglieder im Schlachtzug; Raid-Kills aus den Blizzard-Daten zählen mit, aber nur für Spieler mit Addon (je Charakter der höhere Wert)", Pct(R.raidShare)) },
             { "Weltboss", FormatPoints(P.world), string.format("mind. %s Gildenmitglieder in Gruppe/Schlachtzug", Pct(R.worldShare)) },
-            { "Dungeon-Boss", FormatPoints(P.dungeon), string.format("mind. %d Gildenmitglieder in der Gruppe, Boss im Levelbereich des Spielers", R.dungeonMinGuild) },
-            { "Dungeon-Boss außerhalb des Levelbereichs", FormatPoints(P.dungeonOutOfRange), "Boss ist grau oder sein Level ist nicht lesbar, sonst wie oben" },
+            { "Dungeon-Boss", FormatPoints(P.dungeon), string.format("mind. %d Gildenmitglieder in der Gruppe, Boss und alle Mitspieler im Levelbereich", R.dungeonMinGuild) },
             { "Elite-Kill (offene Welt)", FormatPoints(P.elite), group },
             { "Rare-Kill (offene Welt)", FormatPoints(P.rare), group },
-            { "Quest (offene Welt)", FormatPoints(P.quest) .. " × Level/" .. R.maxLevel, group .. "; ist das Questlevel unbekannt, zählt der volle Wert" },
+            { "Quest (offene Welt)", FormatPoints(P.quest) .. " × Level/" .. R.maxLevel, group .. "; Quest und alle Mitspieler im Levelbereich" },
             { "Schlachtfeld gewonnen", FormatPoints(P.pvpWin), string.format("mind. %s Gildenmitglieder in Gruppe/Schlachtzug", Pct(R.pvpShare)) },
             { "Schlachtfeld verloren", FormatPoints(P.pvpLoss), string.format("mind. %s Gildenmitglieder in Gruppe/Schlachtzug", Pct(R.pvpShare)) },
             { "Rang-Bonus", FormatPoints(P.bonus), "pro Main und Monat für " .. table.concat(ranks, ", ") .. " (Rang des Mains); geht an den Charakter, der im Monat zuerst einloggt" },
@@ -87,6 +86,8 @@ local function BuildBlocks(sub)
 
     Head("Regeln")
     Text("Bei den Prozentregeln müssen mindestens " .. R.minGuildForShare .. " Gildenmitglieder dabei sein, allein gibt es keine Punkte.")
+    Text("Mitspieler zählen nur, wenn sie sich in derselben Zone befinden (offene Welt und Schlachtzug). Wer woanders ist, spielt nicht mit.")
+    Text("Levelbereich: Ist der Gegner oder die Quest für dich grau (zu leicht), gibt es keine Punkte. Dasselbe gilt für jeden Mitspieler, egal ob aus der Gilde oder nicht: Ist einer für den anderen zu leicht oder zu stark (zum Beispiel ein 60er mit einem 30er), gibt es keine Punkte. Was das Spiel nicht sicher anzeigt (Level, Zone), zählt nicht.")
     Text("Jeder Boss-Kill zählt, egal wie oft der Boss besiegt wird. Ein einzelner Kill zählt nie doppelt. Elites und Rares zählen einmal pro Gegner, Quests einmal.")
     Text("Jeder Spieler schreibt nur die Punkte seiner eigenen Charaktere gut. Die Addons gleichen die Punkte über den Gildenkanal ab (Vertrauensbasis).")
     Text("Der Monatswechsel richtet sich nach der Serverzeit.")

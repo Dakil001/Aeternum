@@ -14,9 +14,8 @@ SB.RULES = {
     points = {
         raid = 100,      -- Raid-Boss
         world = 50,      -- Weltboss
-        dungeon = 10,    -- Dungeon-Boss (auch Endboss), Boss im Levelbereich des Spielers
+        dungeon = 10,    -- Dungeon-Boss (auch Endboss), nur im Levelbereich aller Beteiligten
         elite = 5,       -- Elite-Kill in der offenen Welt
-        dungeonOutOfRange = 1, -- Dungeon-Boss nicht im Levelbereich des Spielers (grau/nicht lesbar)
         rare = 5,        -- Rare-Kill in der offenen Welt
         quest = 2,       -- Quest in der offenen Welt
         pvpWin = 10,     -- Schlachtfeld gewonnen
@@ -358,32 +357,6 @@ end
 ------------------------------------------------------------------------
 -- Gruppen-Prüfung
 ------------------------------------------------------------------------
-local function GroupInfo()
-    local total, guild = 0, 0
-    local function Check(unit)
-        if type(UnitExists) == "function" and UnitExists(unit) then
-            total = total + 1
-            local name = UnitName(unit)
-            if name and ns:IsGuildMember(name) then
-                guild = guild + 1
-            end
-        end
-    end
-    if type(IsInRaid) == "function" and IsInRaid() then
-        for i = 1, (GetNumGroupMembers and GetNumGroupMembers() or 0) do
-            Check("raid" .. i)
-        end
-    elseif type(IsInGroup) == "function" and IsInGroup() then
-        Check("player")
-        for i = 1, 4 do
-            Check("party" .. i)
-        end
-    else
-        Check("player")
-    end
-    return total, guild
-end
-
 local function ShareReached(total, guild, share)
     return total > 0 and guild >= SB.RULES.minGuildForShare and (guild / total) >= share
 end
@@ -419,6 +392,150 @@ end
 local function IsSecret(value)
     return type(_G.issecretvalue) == "function" and _G.issecretvalue(value) == true
 end
+
+------------------------------------------------------------------------
+-- Levelbereich und Zone der Gruppe
+-- Levelbereich wie im Spiel: Ein Gegner ist "grau" (zu leicht), wenn sein Level höchstens
+-- dem Grau-Level des Spielers entspricht. Für Spieler gilt das in beide Richtungen:
+-- Weder ist der andere für mich zu leicht, noch bin ich es für ihn.
+-- Was nicht sicher lesbar ist, zählt nicht (kein Raten).
+------------------------------------------------------------------------
+local function GrayLevel(level)
+    if level <= 5 then
+        return 0
+    elseif level <= 39 then
+        return level - math.floor(level / 10) - 5
+    end
+    return level - math.floor(level / 5) - 1
+end
+SB.GrayLevel = GrayLevel
+
+local function LevelsCompatible(a, b)
+    return a > GrayLevel(b) and b > GrayLevel(a)
+end
+
+local function ReadLevel(unit)
+    if type(UnitLevel) ~= "function" then
+        return nil
+    end
+    local ok, level = pcall(UnitLevel, unit)
+    if ok and type(level) == "number" and not IsSecret(level) and level > 0 then
+        return level
+    end
+    return nil
+end
+SB.ReadLevel = ReadLevel
+
+-- Zone eines Spielers (Karte der Zone; Unterzonen werden zur Zone hochgezählt).
+-- In Dungeons ist es deren eigene Karte, also nie gleich der Zone davor.
+local function ZoneKey(unit)
+    if type(C_Map) ~= "table" or type(C_Map.GetBestMapForUnit) ~= "function" or type(C_Map.GetMapInfo) ~= "function" then
+        return nil
+    end
+    local ok, mapId = pcall(C_Map.GetBestMapForUnit, unit)
+    if not ok or type(mapId) ~= "number" or IsSecret(mapId) then
+        return nil
+    end
+    local micro = (type(Enum) == "table" and type(Enum.UIMapType) == "table" and Enum.UIMapType.Micro) or 5
+    for _ = 1, 8 do
+        local okInfo, info = pcall(C_Map.GetMapInfo, mapId)
+        if not okInfo or type(info) ~= "table" or type(info.mapType) ~= "number" then
+            return nil
+        end
+        if info.mapType ~= micro then
+            return mapId
+        end
+        mapId = info.parentMapID
+        if type(mapId) ~= "number" or mapId <= 0 then
+            return nil
+        end
+    end
+    return nil
+end
+SB.ZoneKey = ZoneKey
+
+local function IsConnected(unit)
+    if type(UnitIsConnected) ~= "function" then
+        return true
+    end
+    local ok, connected = pcall(UnitIsConnected, unit)
+    return not ok or connected ~= false
+end
+
+-- scope "zone": nur Mitspieler in meiner Zone zählen (offene Welt)
+-- scope "roster": Schlachtzug, Zone laut Schlachtzugsliste
+-- scope nil: Instanz/Schlachtfeld, alle Gruppenmitglieder zählen
+-- Rückgabe: Anzahl Mitspieler, davon Gilde, Levelbereich eingehalten (ja/nein)
+local function GroupInfo(scope)
+    local total, guild, levelOk = 0, 0, true
+    local myLevel = ReadLevel("player")
+    if not myLevel then
+        levelOk = false
+    end
+    local myZone, myZoneName
+    if scope == "zone" then
+        myZone = ZoneKey("player")
+        if not myZone then
+            return 0, 0, false
+        end
+    elseif scope == "roster" then
+        local ok, zone = pcall(GetRealZoneText)
+        myZoneName = ok and type(zone) == "string" and zone ~= "" and zone or nil
+        if not myZoneName then
+            return 0, 0, false
+        end
+    end
+
+    local function Check(unit, rosterIndex)
+        if type(UnitExists) ~= "function" or not UnitExists(unit) then
+            return
+        end
+        local isMe = type(UnitIsUnit) == "function" and UnitIsUnit(unit, "player")
+        local known = true       -- Zone sicher lesbar
+        if not isMe and scope == "zone" then
+            local zone = ZoneKey(unit)
+            if zone == nil then
+                known = false
+            elseif zone ~= myZone then
+                return           -- sicher woanders: spielt nicht mit
+            end
+        elseif not isMe and scope == "roster" then
+            local okR, _, _, _, _, _, _, rosterZone = pcall(GetRaidRosterInfo, rosterIndex)
+            if okR and type(rosterZone) == "string" and rosterZone ~= "" then
+                if rosterZone ~= myZoneName then
+                    return
+                end
+            else
+                known = false
+            end
+        end
+        total = total + 1
+        local name = UnitName(unit)
+        if known and name and ns:IsGuildMember(name) then
+            guild = guild + 1
+        end
+        if not isMe and IsConnected(unit) then
+            local level = ReadLevel(unit)
+            if not level or not myLevel or not LevelsCompatible(myLevel, level) then
+                levelOk = false
+            end
+        end
+    end
+    if type(IsInRaid) == "function" and IsInRaid() then
+        for i = 1, (GetNumGroupMembers and GetNumGroupMembers() or 0) do
+            Check("raid" .. i, i)
+        end
+    elseif type(IsInGroup) == "function" and IsInGroup() then
+        Check("player")
+        for i = 1, 4 do
+            Check("party" .. i)
+        end
+    else
+        Check("player")
+    end
+    return total, guild, levelOk
+end
+SB.GroupInfo = GroupInfo
 
 -- Wie AchievementsClassic: während der Begegnung am Boss-Unit ablesen, ob er für den
 -- Spieler grau ist (nicht im Levelbereich). nil = nicht lesbar.
@@ -463,21 +580,20 @@ local function OnEncounterEnd(encounterID, _, _, _, success)
     local info = ns.NPCs and ns.NPCs.encounters and ns.NPCs.encounters[encounterID]
 
     if instanceType == "raid" then
-        local total, guild = GroupInfo()
-        if ShareReached(total, guild, R.raidShare) then
+        local total, guild, levelOk = GroupInfo("roster")
+        if levelOk and trivial ~= true and ShareReached(total, guild, R.raidShare) then
             lastEncounter[encounterID] = now
             AddPoints(me, "raid", R.points.raid, 1)
         end
     elseif instanceType == "party" then
-        local _, guild = GroupInfo()
-        if guild >= R.dungeonMinGuild then
+        local _, guild, levelOk = GroupInfo()
+        if levelOk and trivial == false and guild >= R.dungeonMinGuild then
             lastEncounter[encounterID] = now
-            local points = (trivial == false) and R.points.dungeon or R.points.dungeonOutOfRange
-            AddPoints(me, "dungeon", points)
+            AddPoints(me, "dungeon", R.points.dungeon)
         end
     elseif instanceType == "none" and info and info.kind == "world" then
-        local total, guild = GroupInfo()
-        if ShareReached(total, guild, R.worldShare) then
+        local total, guild, levelOk = GroupInfo("zone")
+        if levelOk and trivial ~= true and ShareReached(total, guild, R.worldShare) then
             lastEncounter[encounterID] = now
             AddPoints(me, "world", R.points.world)
         end
@@ -517,17 +633,18 @@ local function OnQuestTurnedIn(questId)
     if not me or InstanceType() ~= "none" then
         return
     end
-    local _, guild = GroupInfo()
     local R = SB.RULES
-    if guild < R.openWorldMinGuild then
+    -- Questlevel muss bekannt und für den Spieler nicht grau sein
+    local level = questLevels[tonumber(questId) or 0]
+    local myLevel = ReadLevel("player")
+    if not level or not myLevel or level <= GrayLevel(myLevel) then
         return
     end
-    local factor = 1
-    local level = questLevels[tonumber(questId) or 0]
-    if level then
-        factor = math.min(1, level / R.maxLevel)
+    local _, guild, levelOk = GroupInfo("zone")
+    if not levelOk or guild < R.openWorldMinGuild then
+        return
     end
-    AddPoints(me, "open", Scale(R.points.quest, factor))
+    AddPoints(me, "open", Scale(R.points.quest, math.min(1, level / R.maxLevel)))
 end
 
 local function RememberKill(guid)
@@ -542,6 +659,7 @@ end
 -- Klassifizierung (elite/rare/...) wird am lebenden Gegner gelesen und je GUID gemerkt.
 -- Außerhalb von Instanzen sind die Einheiten lesbar; secret-Werte werden verworfen.
 local classByGuid = {}
+local trivialByGuid = {}
 local classOrder = {}
 
 local function CacheUnit(unit)
@@ -560,9 +678,17 @@ local function CacheUnit(unit)
         return
     end
     classByGuid[guid] = class
+    if type(UnitIsTrivial) == "function" then
+        local okT, trivial = pcall(UnitIsTrivial, unit)
+        if okT and type(trivial) == "boolean" and not IsSecret(trivial) then
+            trivialByGuid[guid] = trivial
+        end
+    end
     classOrder[#classOrder + 1] = guid
     if #classOrder > 300 then
-        classByGuid[table.remove(classOrder, 1)] = nil
+        local old = table.remove(classOrder, 1)
+        classByGuid[old] = nil
+        trivialByGuid[old] = nil
     end
 end
 
@@ -597,17 +723,19 @@ local function OnPartyKill(_, targetGuid)
         return
     end
     local R = SB.RULES
-    local _, guild = GroupInfo()
-    if guild < R.openWorldMinGuild then
+    local _, guild, levelOk = GroupInfo("zone")
+    if not levelOk or guild < R.openWorldMinGuild then
         return
     end
     local npcId = tonumber((select(6, strsplit("-", targetGuid))))
     local rares = ns.NPCs and ns.NPCs.rares
     local rare = npcId and rares and rares[npcId]
     local class = ReadClass(targetGuid)
+    local trivial = trivialByGuid[targetGuid]
     classByGuid[targetGuid] = nil
-    if class == "worldboss" then
-        return -- Weltbosse zählen über die Begegnung
+    trivialByGuid[targetGuid] = nil
+    if class == "worldboss" or trivial ~= false then
+        return -- Weltbosse zählen über die Begegnung; graue oder nicht lesbare Gegner zählen nicht
     end
     if (rare and rare.client ~= "tbc") or class == "rare" or class == "rareelite" then
         RememberKill(targetGuid)
@@ -752,8 +880,8 @@ local function OnPvpMatchComplete(winner)
         return
     end
     local R = SB.RULES
-    local total, guild = GroupInfo()
-    if not ShareReached(total, guild, R.pvpShare) then
+    local total, guild, levelOk = GroupInfo()
+    if not levelOk or not ShareReached(total, guild, R.pvpShare) then
         return
     end
     local faction = type(UnitFactionGroup) == "function" and UnitFactionGroup("player") or nil
