@@ -1220,6 +1220,10 @@ local function Build(parent)
     end
 
     ns:RegisterUIReset(function()
+        searchQuery = ""
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+        placeholder:Show()
         onlineOnly, maxSkillOnly = false, true
         onlineCheck:SetChecked(false)
         maxCheck:SetChecked(true)

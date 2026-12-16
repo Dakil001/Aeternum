@@ -3,7 +3,7 @@ local _, ns = ...
 ns.UI = ns.UI or {}
 
 local FRAME_NAME = "AeternumMainFrame"
-local FRAME_WIDTH = 840
+local FRAME_WIDTH = 920
 local FRAME_HEIGHT = 540
 local MIN_FRAME_WIDTH = 780
 local MIN_FRAME_HEIGHT = 420
@@ -829,17 +829,22 @@ function ns.UI:ToggleMainFrame()
     end
 end
 
+local searchMeasureFS
+
 -- Einheitliche Breite der Suchfelder (Mitglieder/Handwerker): breitester Beispieltext
 function ns.UI:GetSearchBoxWidth(parent)
+    if not searchMeasureFS then
+        local owner = mainFrame or parent or UIParent
+        searchMeasureFS = owner:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+        searchMeasureFS:Hide()
+    end
     local widest = 0
     for _, text in ipairs({ "Name, Discord, Rolle...", "Name, Beruf, Spez..." }) do
-        local fs = parent:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-        fs:SetText(text)
-        local w = tonumber(fs:GetStringWidth())
+        searchMeasureFS:SetText(text)
+        local w = tonumber(searchMeasureFS:GetStringWidth())
         if w and w > widest then
             widest = w
         end
-        fs:Hide()
     end
     return math.max(130, math.ceil(widest) + 22)
 end

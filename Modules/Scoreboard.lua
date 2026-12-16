@@ -53,7 +53,8 @@ local MONTH_NAMES = {
 local MONTH_SHORT = { "Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez" }
 
 local MAX_FUTURE_TS = 300
-local FLUSH_DELAY = 8
+local FLUSH_DELAY_MIN = 4
+local FLUSH_DELAY_MAX = 15
 
 ------------------------------------------------------------------------
 -- Hilfsfunktionen
@@ -128,22 +129,21 @@ end
 -- zwischen den Addons gilt je Feld der höhere Wert: Mehrere Addons zeichnen dieselben
 -- Raid-Kills auf, dadurch zählt nichts doppelt und nichts geht verloren.
 -- r = Zeitstempel der letzten Änderung auf diesem Rechner (zum Nachholen nach dem Login).
--- bk = Raid-Kills, die aus den Blizzard-Daten ergänzt wurden (siehe ProcessBlizzdata).
 ------------------------------------------------------------------------
-local FIELDS = { "k", "raid", "world", "dungeon", "open", "pvp", "bonus", "t", "bk" }
+local FIELDS = { "k", "raid", "world", "dungeon", "open", "pvp", "bonus", "t" }
 local dirty = {}
 local flushPending = false
 local syncDone = false
-local TryBonus, ProcessBlizzdata
+local TryBonus
 
 local function NewRecord()
-    return { r = 0, k = 0, raid = 0, world = 0, dungeon = 0, open = 0, pvp = 0, bonus = 0, t = 0, bk = 0 }
+    return { r = 0, k = 0, raid = 0, world = 0, dungeon = 0, open = 0, pvp = 0, bonus = 0, t = 0 }
 end
 
 local function SerializeRecord(name, mk, rec)
-    return string.format("SB|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", name, mk, rec.r or 0, rec.k or 0,
+    return string.format("SB|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", name, mk, rec.r or 0, rec.k or 0,
         rec.raid or 0, rec.world or 0, rec.dungeon or 0, rec.open or 0, rec.pvp or 0, rec.bonus or 0,
-        rec.t or 0, rec.bk or 0)
+        rec.t or 0)
 end
 
 local function FlushDirty()
@@ -168,7 +168,7 @@ local function MarkDirty(name, mk)
     dirty[name .. "\001" .. mk] = true
     if not flushPending and ns.Sync and type(ns.Sync.After) == "function" then
         flushPending = true
-        ns.Sync:After(FLUSH_DELAY, FlushDirty)
+        ns.Sync:After(math.random(FLUSH_DELAY_MIN, FLUSH_DELAY_MAX), FlushDirty)
     end
 end
 
@@ -224,29 +224,6 @@ local function AddPoints(charName, field, hundredths, kills, chests, quiet)
     Touch(charName, mk, rec)
     if not quiet then
         ns:NotifySyncUpdated()
-    end
-end
-
--- Alle Raid-Kills, die lokal für den Charakter gespeichert sind (Addon-Zählung und Ergänzungen)
-local function LocalKills(charName)
-    local store = GetStore()
-    local months = store and store.chars[charName]
-    local sum = 0
-    if type(months) == "table" then
-        for _, rec in pairs(months) do
-            if type(rec) == "table" then
-                sum = sum + (rec.k or 0) + (rec.bk or 0)
-            end
-        end
-    end
-    return sum
-end
-
-local function CreditBlizz(charName, mk, count)
-    local rec = GetRecord(charName, mk, true)
-    if rec and count > 0 then
-        rec.bk = (rec.bk or 0) + count
-        Touch(charName, mk, rec)
     end
 end
 
@@ -317,6 +294,19 @@ local function HandleRecord(parts)
         if values[field] > (merged[field] or 0) then
             merged[field] = values[field]
             changed = true
+        end
+    end
+    local dirtyKey = name .. "\001" .. mk
+    if dirty[dirtyKey] then
+        local covered = true
+        for _, field in ipairs(FIELDS) do
+            if values[field] < (merged[field] or 0) then
+                covered = false
+                break
+            end
+        end
+        if covered then
+            dirty[dirtyKey] = nil
         end
     end
     if not changed then
@@ -402,12 +392,9 @@ local function HandleReq(parts, _, _, sender)
     end
 end
 
--- Nach dem Nachholen: Blizzard-Ergänzung und Rang-Bonus (beides braucht den abgeglichenen Stand)
+-- Nach dem Nachholen: Rang-Bonus prüfen (braucht den abgeglichenen Stand)
 local function FinishSync()
     syncDone = true
-    if ProcessBlizzdata then
-        ProcessBlizzdata()
-    end
     if TryBonus then
         TryBonus()
     end
@@ -622,6 +609,7 @@ local function GroupInfo(scope)
         end
         local isMe = type(UnitIsUnit) == "function" and UnitIsUnit(unit, "player")
         local known = true       -- Zone sicher lesbar
+        local rosterLevel = nil
         if not isMe and scope == "zone" then
             local zone = ZoneKey(unit)
             if zone == nil then
@@ -630,7 +618,10 @@ local function GroupInfo(scope)
                 return           -- sicher woanders: spielt nicht mit
             end
         elseif not isMe and scope == "roster" then
-            local okR, _, _, _, _, _, _, rosterZone = pcall(GetRaidRosterInfo, rosterIndex)
+            local okR, _, _, _, rLevel, _, _, rosterZone = pcall(GetRaidRosterInfo, rosterIndex)
+            if okR and type(rLevel) == "number" and rLevel > 0 then
+                rosterLevel = rLevel
+            end
             if okR and type(rosterZone) == "string" and rosterZone ~= "" then
                 if rosterZone ~= myZoneName then
                     return
@@ -648,7 +639,7 @@ local function GroupInfo(scope)
             end
         end
         if not isMe and IsConnected(unit) then
-            local level = ReadLevel(unit)
+            local level = ReadLevel(unit) or rosterLevel
             if not level or not myLevel or not LevelsCompatible(myLevel, level) then
                 levelOk = false
             end
@@ -737,8 +728,8 @@ local function OnEncounterEnd(encounterID, _, _, _, success)
     local info = ns.NPCs and ns.NPCs.encounters and ns.NPCs.encounters[encounterID]
 
     if instanceType == "raid" then
-        local total, guild, levelOk, names = GroupInfo("roster")
-        if levelOk and trivial ~= true and ShareReached(total, guild, R.raidShare) then
+        local total, guild, _, names = GroupInfo("roster")
+        if trivial ~= true and ShareReached(total, guild, R.raidShare) then
             lastEncounter[encounterID] = now
             -- Der Kill zählt für alle Gildenmitglieder, die dabei waren (auch ohne Addon)
             local credited = { [me] = true }
@@ -1046,8 +1037,8 @@ local function OnPvpMatchComplete(winner)
         return
     end
     local R = SB.RULES
-    local total, guild, levelOk = GroupInfo()
-    if not levelOk or not ShareReached(total, guild, R.pvpShare) then
+    local total, guild = GroupInfo()
+    if not ShareReached(total, guild, R.pvpShare) then
         return
     end
     local faction = type(UnitFactionGroup) == "function" and UnitFactionGroup("player") or nil
@@ -1159,9 +1150,6 @@ local function StartEvents()
 
     ns:RegisterRosterListener(function()
         PurgeNonMembers()
-        if ProcessBlizzdata then
-            ProcessBlizzdata()
-        end
         TryBonus()
     end)
 end
@@ -1190,40 +1178,6 @@ local function GetBlizzTotals()
         end
     end
     return blizzTotals
-end
-
--- Blizzard-Daten sind nur eine Ergänzung. Sie enthalten den Gesamtstand der Kills je Spieler
--- (Datum des Standes: generatedAt). Aufgezeichnet werden die Kills vom Addon, wenn sie passieren.
--- Gibt es einen neueren Stand, wird je Spieler nur die Differenz zum lokal gespeicherten Stand
--- (Addon-Zählung plus frühere Ergänzungen) im Monat des Datenstands gutgeschrieben und lokal
--- gespeichert. Ein bereits verarbeiteter Stand wird nicht noch einmal gebucht; fehlen die
--- Blizzard-Daten später, bleiben die gespeicherten Werte erhalten.
-function ProcessBlizzdata()
-    local store = GetStore()
-    local data = ns.BlizzData
-    if not store or not syncDone or type(data) ~= "table" then
-        return
-    end
-    local stand = tonumber(data.generatedAt)
-    if not stand or stand <= (tonumber(store.blizzStand) or 0) then
-        return
-    end
-    local roster = ns:GetRoster()
-    if not roster or not roster.loaded then
-        return
-    end
-    local t = date("*t", stand)
-    local mk = MonthKey(t.year, t.month)
-    for name, total in pairs(GetBlizzTotals()) do
-        if roster.set[name] then
-            local missing = total - LocalKills(name)
-            if missing > 0 then
-                CreditBlizz(name, mk, missing)
-            end
-        end
-    end
-    store.blizzStand = stand
-    ns:NotifySyncUpdated()
 end
 
 -- Jeder Charakter zählt für sich (Twinks werden nicht dem Main zugerechnet).
@@ -1304,12 +1258,14 @@ local function Aggregate(sub, mode, year, month)
     end
 
     if store then
+        local addonKills = {}
         local addonChars = sub == "guild" and BuildAddonChars() or nil
         for name, months in pairs(store.chars) do
             local item = map[name]
             if item then
                 for mk, rec in pairs(months) do
                     if type(rec) == "table" and PeriodMatches(mk, mode, year, month) then
+                        addonKills[name] = (addonKills[name] or 0) + (rec.k or 0)
                         if sub == "chest" then
                             local count = rec.t or 0
                             if count > 0 then
@@ -1317,7 +1273,7 @@ local function Aggregate(sub, mode, year, month)
                                 e.value = e.value + count
                             end
                         elseif sub == "raid" then
-                            local count = (rec.k or 0) + (rec.bk or 0)
+                            local count = rec.k or 0
                             if count > 0 then
                                 local e = Entry(item)
                                 e.value = e.value + count
@@ -1331,14 +1287,32 @@ local function Aggregate(sub, mode, year, month)
                                     e.value = e.value + v
                                 end
                             end
-                            -- Ergänzte Raid-Kills aus den Blizzard-Daten zählen hier nur für Spieler mit Addon
-                            local bk = rec.bk or 0
-                            if bk > 0 and addonChars[name] then
-                                local pts = bk * SB.RULES.points.raid
-                                e.cats.raid = (e.cats.raid or 0) + pts
-                                e.value = e.value + pts
-                            end
                         end
+                    end
+                end
+            end
+        end
+
+        if mode == "total" then
+            -- Blizzard-Daten haben kein verlässliches Kill-Datum je Kill und ergänzen daher rein lokal in "Gesamt".
+            if sub == "raid" then
+                for name, count in pairs(GetBlizzTotals()) do
+                    local item = map[name]
+                    local extra = count - (addonKills[name] or 0)
+                    if item and extra > 0 then
+                        local e = Entry(item)
+                        e.value = e.value + extra
+                    end
+                end
+            elseif sub == "guild" then
+                for name, count in pairs(GetBlizzTotals()) do
+                    local item = map[name]
+                    local extra = count - (addonKills[name] or 0)
+                    if item and addonChars[name] and extra > 0 then
+                        local e = Entry(item)
+                        local pts = extra * SB.RULES.points.raid
+                        e.cats.raid = (e.cats.raid or 0) + pts
+                        e.value = e.value + pts
                     end
                 end
             end
@@ -1680,7 +1654,7 @@ local function RefreshList()
     end
     descText:SetText(SUB_DESCRIPTIONS[state.sub] or "")
     if state.sub == "raid" then
-        noteText:SetText("Fehlende Kills ergänzen die Blizzard-Daten (Monat des Datenstands).")
+        noteText:SetText("In der Gesamtwertung ergänzt der höhere Wert aus Addon- und Blizzard-Daten.")
     elseif state.sub == "chest" then
         noteText:SetText("Geplünderte Schatztruhen je Charakter, gezählt wie in AchievementsClassic.")
     else
@@ -1957,8 +1931,6 @@ SB.Debug = {
     HandleHave = HandleHave,
     BeginCatchup = BeginCatchup,
     FinishSync = FinishSync,
-    ProcessBlizzdata = ProcessBlizzdata,
-    LocalKills = LocalKills,
     RecordsSince = RecordsSince,
     HandleReq = HandleReq,
     SerializeRecord = SerializeRecord,

@@ -787,17 +787,59 @@ function ns:GetMemberPlayerCount()
     return #items
 end
 
+local function HasCharAddon(name)
+    if ns.Professions and type(ns.Professions.GetAddonLastSeen) == "function" then
+        return ns.Professions:GetAddonLastSeen(name) ~= nil
+    end
+    local ownName = type(ns.GetOwnName) == "function" and ns:GetOwnName() or ""
+    if name == ownName and name ~= "" then
+        return true
+    end
+    local users = type(AeternumDB) == "table" and AeternumDB.addonUsers
+    return type(users) == "table" and users[name] ~= nil
+end
+
+local function GetItemAddonChars(item)
+    local chars = nil
+    local function Check(name)
+        if HasCharAddon(name) then
+            chars = chars or {}
+            table.insert(chars, name)
+        end
+    end
+    Check(item.main)
+    for _, name in ipairs(item.otherTwinks) do
+        Check(name)
+    end
+    return chars
+end
+
+local function CountAddonUsage(items)
+    local players, chars = 0, 0
+    for _, item in ipairs(items or {}) do
+        local found = GetItemAddonChars(item)
+        if found then
+            players = players + 1
+            chars = chars + #found
+        end
+    end
+    return players, chars
+end
+
 local function UpdateMembersHeaderStat()
     local items, onlinePlayers = GetBaseItems()
+    local addonPlayers = CountAddonUsage(items)
     if ns.UI and type(ns.UI.SetHeaderStats) == "function" then
-        ns.UI:SetHeaderStats("members", string.format("Spieler: %d (%d online)", #items, onlinePlayers))
+        ns.UI:SetHeaderStats("members", string.format("Spieler: %d (%d online · %d mit Addon)", #items, onlinePlayers, addonPlayers))
     end
 end
 
+local ROLE_NONE = "__NONE__"
 local ROLE_OPTIONS = {
     { key = "Tank", label = "Tank" },
     { key = "Heiler", label = "Heiler" },
     { key = "DD", label = "DD" },
+    { key = ROLE_NONE, label = "Keine Angabe" },
 }
 
 -- Enthält der Rollenwert (z. B. "Tank/DD" oder "Heiler / DD") die gesuchte Rolle?
@@ -855,21 +897,16 @@ local function CollectFilteredProfiles()
         return false
     end
 
-    -- Je Charakter: hat er die Rolle, oder (nur bei DD) gar keine Rollenangabe?
-    local function CharHasRole(roleText)
-        if type(roleText) ~= "string" or roleText == "" then
-            return roleFilter == "DD"
-        end
-        return RoleHas(roleText, roleFilter)
-    end
-
-    -- Der Spieler erscheint, sobald irgendein Charakter (Main oder Twink) passt
+    -- Der Spieler erscheint bei ROLE_NONE, wenn der Main keine Rolle hat; sonst sobald Main oder Twink passt
     local function RoleMatches(item)
-        if CharHasRole(item.role) then
+        if roleFilter == ROLE_NONE then
+            return type(item.role) ~= "string" or item.role == ""
+        end
+        if RoleHas(item.role, roleFilter) then
             return true
         end
         for _, twink in ipairs(item.twinkList) do
-            if CharHasRole(twink.role) then
+            if RoleHas(twink.role, roleFilter) then
                 return true
             end
         end
@@ -1037,19 +1074,7 @@ RefreshList = function(resetScroll)
             row.mainText:SetAlpha(mainOnline and 1 or 0.6)
             row.mainText:SetText(item.main)
 
-            local chars = nil
-            if ns.Professions and type(ns.Professions.GetAddonLastSeen) == "function" then
-                local function Check(name)
-                    if ns.Professions:GetAddonLastSeen(name) then
-                        chars = chars or {}
-                        table.insert(chars, name)
-                    end
-                end
-                Check(item.main)
-                for _, name in ipairs(item.otherTwinks) do
-                    Check(name)
-                end
-            end
+            local chars = GetItemAddonChars(item)
             row.addonChars = chars
             if chars then
                 row.addonIcon:Show()
@@ -1430,10 +1455,10 @@ local function Build(parent)
     filterItems[#filterItems + 1] = { kind = "dropdown", frame = rankDropdown }
 
     roleFilter = ns:GetFilterString("members", "role")
-    if roleFilter ~= "Tank" and roleFilter ~= "Heiler" and roleFilter ~= "DD" then
+    if roleFilter ~= "Tank" and roleFilter ~= "Heiler" and roleFilter ~= "DD" and roleFilter ~= ROLE_NONE then
         roleFilter = nil
     end
-    local roleDropdown = ns.UI:CreateDropdown(parent, 114, "Alle Rollen", roleFilter, function()
+    local roleDropdown = ns.UI:CreateDropdown(parent, 122, "Alle Rollen", roleFilter, function()
         return ROLE_OPTIONS
     end, function(key)
         roleFilter = key
@@ -1532,10 +1557,13 @@ local function Build(parent)
         if not GameTooltip then
             return
         end
+        local items = GetBaseItems()
+        local addonPlayers, addonChars = CountAddonUsage(items)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:ClearLines()
         GameTooltip:AddLine("Aeternum-Addon", 0.72, 0.77, 0.63)
         GameTooltip:AddLine("Spieler (oder ein Twink) nutzt das Aeternum-Addon", 1, 1, 1)
+        GameTooltip:AddLine(string.format("Im Einsatz: %d von %d Spielern (%d Charaktere)", addonPlayers, #items, addonChars), 0.55, 0.85, 0.55)
         GameTooltip:Show()
     end)
     addonHeaderBtn:SetScript("OnLeave", function()
@@ -1678,6 +1706,10 @@ local function Build(parent)
     end
 
     ns:RegisterUIReset(function()
+        searchQuery = ""
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+        searchPlaceholder:Show()
         onlineOnly, twinksOnly, maxLevelOnly, ownRangeOnly = false, false, false, false
         for _, item in ipairs(filterItems) do
             if item.kind == "check" then
