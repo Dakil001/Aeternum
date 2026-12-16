@@ -1897,6 +1897,16 @@ local function Build(parent)
         end
     end)
 
+    if type(ns.RegisterUIReset) == "function" then
+        ns:RegisterUIReset(function()
+            state.sub = "guild"
+            for _, panel in ipairs(panels) do
+                panel.expanded = nil
+            end
+            RefreshList()
+        end)
+    end
+
     RefreshList()
 end
 
