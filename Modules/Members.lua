@@ -32,6 +32,9 @@ local ownRangeOnly = false
 local isEditingDiscord = false
 local lastSyncedOwnUpdatedAt = nil
 local expandedId = nil
+local expandedRaidId = nil
+local raidDrawer = nil
+local raidCardPool = {}
 local layoutFilters
 local classFilter = nil
 local rankFilter = nil
@@ -286,22 +289,22 @@ local function UpdateHeaderLayout(layout)
     Place(headerCols.twink, layout.twinkDotX, layout.twinkW + 18)
 end
 
-local RAID_ICON_SIZE = 14
-local RAID_ICON_GAP = 3
-local MAX_RAID_ICONS = 3
+local RAID_DRAWER_PAD_X = 24
+local RAID_DRAWER_PAD_RIGHT = 12
+local RAID_DRAWER_PAD_Y = 6
+local RAID_CARD_H = 34
+local RAID_CARD_MIN_W = 210
+local RAID_CARD_MAX_W = 260
+local RAID_CARD_GAP_X = 8
+local RAID_CARD_GAP_Y = 6
 
 local function ClearRaidCells(row)
     row.raidChars = nil
     row.raidName = nil
-    if row.raidHits then
-        for _, btn in ipairs(row.raidHits) do
-            btn.raidInfo = nil
-            btn:Hide()
-        end
-    end
-    if row.raidMore then
-        row.raidMore.extraRaids = nil
-        row.raidMore:Hide()
+    row.raidList = nil
+    row.raidItemId = nil
+    if row.raidBtn then
+        row.raidBtn:Hide()
     end
 end
 
@@ -329,9 +332,9 @@ local function ApplyRowLayout(row, layout)
     row.discordText:SetPoint("LEFT", row, "LEFT", layout.discordX, 0)
     row.discordText:SetWidth(layout.discordW)
 
-    row.raidBox:ClearAllPoints()
-    row.raidBox:SetPoint("LEFT", row, "LEFT", layout.raidX, 0)
-    row.raidBox:SetSize(layout.raidW, 18)
+    row.raidBtn:ClearAllPoints()
+    row.raidBtn:SetPoint("LEFT", row, "LEFT", layout.raidX, 0)
+    row.raidBtn:SetSize(layout.raidW, 20)
 
     row.countText:ClearAllPoints()
     row.countText:SetPoint("LEFT", row, "LEFT", layout.countX, 0)
@@ -413,87 +416,68 @@ local function GetOrCreateRow(index)
         end
     end)
 
-    -- Raid-Symbole: ein Mini-Icon je Raid mit mindestens einem besiegten Boss (Blizzdata)
-    row.raidBox = CreateFrame("Frame", nil, row)
-    row.raidBox:SetSize(60, 18)
-    row.raidHits = {}
+    -- Raid-Symbol: Klick klappt darunter die Raid-Fortschrittszeile auf, Rechtsklick öffnet Details
+    row.raidBtn = CreateFrame("Button", nil, row)
+    row.raidBtn:SetSize(60, 20)
+    row.raidBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
-    local function OpenPlayerRaidProgress()
-        if row.raidChars and ns.RaidProgress then
-            ns.RaidProgress:Show(row.raidName, row.raidChars)
-        end
-    end
+    row.raidIcon = row.raidBtn:CreateTexture(nil, "ARTWORK")
+    row.raidIcon:SetSize(16, 16)
+    row.raidIcon:SetPoint("LEFT", row.raidBtn, "LEFT", 2, 0)
+    row.raidIcon:SetTexture("Interface\\Icons\\Ability_DualWield")
+    row.raidIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
-    for k = 1, MAX_RAID_ICONS do
-        local btn = CreateFrame("Button", nil, row.raidBox)
-        btn:SetSize(RAID_ICON_SIZE, RAID_ICON_SIZE)
-        btn:SetPoint("LEFT", row.raidBox, "LEFT", (k - 1) * (RAID_ICON_SIZE + RAID_ICON_GAP), 0)
-        btn:RegisterForClicks("LeftButtonUp")
+    row.raidMarker = row.raidBtn:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    row.raidMarker:SetPoint("LEFT", row.raidIcon, "RIGHT", 4, 0)
+    row.raidMarker:SetTextColor(0.66, 0.70, 0.58)
+    row.raidMarker:SetText("[+]")
 
-        btn.icon = btn:CreateTexture(nil, "ARTWORK")
-        btn.icon:SetAllPoints(btn)
-        btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    local raidHl = row.raidBtn:CreateTexture(nil, "HIGHLIGHT")
+    raidHl:SetTexture("Interface\\Buttons\\WHITE8x8")
+    raidHl:SetAllPoints(row.raidBtn)
+    raidHl:SetVertexColor(0.66, 0.70, 0.58, 0.18)
 
-        local hl = btn:CreateTexture(nil, "HIGHLIGHT")
-        hl:SetTexture("Interface\\Buttons\\WHITE8x8")
-        hl:SetAllPoints(btn)
-        hl:SetVertexColor(1, 1, 1, 0.25)
-
-        btn:Hide()
-        btn:SetScript("OnEnter", function(self)
-            if not GameTooltip or not self.raidInfo then
-                return
-            end
-            local info = self.raidInfo
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:ClearLines()
-            GameTooltip:AddLine(info.name, 0.90, 0.84, 0.60)
-            local done, total = info.done or 0, info.total or 0
-            if total > 0 and done == total then
-                GameTooltip:AddLine(string.format("Fortschritt: %d / %d Bosse", done, total), 0.40, 0.90, 0.40)
-            else
-                GameTooltip:AddLine(string.format("Fortschritt: %d / %d Bosse", done, total), 0.87, 0.89, 0.83)
-            end
-            GameTooltip:AddLine("Klicken für alle Raid-Bosse", 0.72, 0.77, 0.63)
-            GameTooltip:Show()
-        end)
-        btn:SetScript("OnLeave", function()
-            if GameTooltip then
-                GameTooltip:Hide()
-            end
-        end)
-        btn:SetScript("OnClick", OpenPlayerRaidProgress)
-        row.raidHits[k] = btn
-    end
-
-    row.raidMore = CreateFrame("Button", nil, row.raidBox)
-    row.raidMore:SetSize(16, RAID_ICON_SIZE)
-    row.raidMore:SetPoint("LEFT", row.raidBox, "LEFT", MAX_RAID_ICONS * (RAID_ICON_SIZE + RAID_ICON_GAP) - 2, 0)
-    row.raidMore:RegisterForClicks("LeftButtonUp")
-    row.raidMore.text = row.raidMore:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    row.raidMore.text:SetPoint("LEFT", row.raidMore, "LEFT", 0, 0)
-    row.raidMore.text:SetTextColor(0.75, 0.78, 0.70)
-    row.raidMore:Hide()
-    row.raidMore:SetScript("OnEnter", function(self)
-        if not GameTooltip or not self.extraRaids then
+    row.raidBtn:Hide()
+    row.raidBtn:SetScript("OnEnter", function(self)
+        if not GameTooltip then
             return
         end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:ClearLines()
-        GameTooltip:AddLine("Weitere Raids", 0.90, 0.84, 0.60)
-        for _, info in ipairs(self.extraRaids) do
-            GameTooltip:AddDoubleLine(info.name, string.format("%d / %d", info.done or 0, info.total or 0),
-                0.87, 0.89, 0.83, 0.75, 0.78, 0.70)
+        GameTooltip:AddLine("Raid-Fortschritt", 0.90, 0.84, 0.60)
+        for _, info in ipairs(row.raidList or {}) do
+            local done, total = info.done or 0, info.total or 0
+            local cr, cg, cb = 0.87, 0.89, 0.83
+            if total > 0 and done == total then
+                cr, cg, cb = 0.40, 0.90, 0.40
+            end
+            GameTooltip:AddDoubleLine(info.name, string.format("%d / %d", done, total), 0.87, 0.89, 0.83, cr, cg, cb)
         end
-        GameTooltip:AddLine("Klicken für alle Raid-Bosse", 0.72, 0.77, 0.63)
+        GameTooltip:AddLine("Linksklick: Raids auf-/zuklappen", 0.72, 0.77, 0.63)
+        GameTooltip:AddLine("Rechtsklick: Boss-Details öffnen", 0.72, 0.77, 0.63)
         GameTooltip:Show()
     end)
-    row.raidMore:SetScript("OnLeave", function()
+    row.raidBtn:SetScript("OnLeave", function()
         if GameTooltip then
             GameTooltip:Hide()
         end
     end)
-    row.raidMore:SetScript("OnClick", OpenPlayerRaidProgress)
+    row.raidBtn:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then
+            if row.raidChars and ns.RaidProgress then
+                ns.RaidProgress:Show(row.raidName, row.raidChars)
+            end
+            return
+        end
+        if row.raidItemId then
+            if expandedRaidId == row.raidItemId then
+                expandedRaidId = nil
+            else
+                expandedRaidId = row.raidItemId
+            end
+            RefreshList(false)
+        end
+    end)
 
     row.levelText = ColText("LEFT")
     row.rankText = ColText("LEFT")
@@ -1100,6 +1084,213 @@ local function CollectFilteredProfiles()
     return results, #items, key
 end
 
+local function EnsureRaidDrawer()
+    if raidDrawer then
+        return raidDrawer
+    end
+    raidDrawer = CreateFrame("Frame", nil, scrollChild)
+    raidDrawer:SetFrameLevel((scrollChild:GetFrameLevel() or 1) + 2)
+
+    local bg = raidDrawer:CreateTexture(nil, "BACKGROUND")
+    bg:SetTexture("Interface\\Buttons\\WHITE8x8")
+    bg:SetAllPoints(raidDrawer)
+    bg:SetVertexColor(0.13, 0.16, 0.15, 0.94)
+
+    local topLine = raidDrawer:CreateTexture(nil, "BORDER")
+    topLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+    topLine:SetVertexColor(0.29, 0.33, 0.31, 0.80)
+    topLine:SetHeight(ns:PixelSize(topLine))
+    topLine:SetPoint("TOPLEFT", raidDrawer, "TOPLEFT", 0, 0)
+    topLine:SetPoint("TOPRIGHT", raidDrawer, "TOPRIGHT", 0, 0)
+
+    local bottomLine = raidDrawer:CreateTexture(nil, "BORDER")
+    bottomLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+    bottomLine:SetVertexColor(0.29, 0.33, 0.31, 0.80)
+    bottomLine:SetHeight(ns:PixelSize(bottomLine))
+    bottomLine:SetPoint("BOTTOMLEFT", raidDrawer, "BOTTOMLEFT", 0, 0)
+    bottomLine:SetPoint("BOTTOMRIGHT", raidDrawer, "BOTTOMRIGHT", 0, 0)
+
+    local accent = raidDrawer:CreateTexture(nil, "BORDER")
+    accent:SetTexture("Interface\\Buttons\\WHITE8x8")
+    accent:SetVertexColor(0.66, 0.70, 0.58, 0.75)
+    accent:SetWidth(2)
+    accent:SetPoint("TOPLEFT", raidDrawer, "TOPLEFT", 12, -3)
+    accent:SetPoint("BOTTOMLEFT", raidDrawer, "BOTTOMLEFT", 12, 3)
+
+    raidDrawer:Hide()
+    return raidDrawer
+end
+
+local function GetRaidCard(index)
+    local card = raidCardPool[index]
+    if card then
+        return card
+    end
+    EnsureRaidDrawer()
+    card = CreateFrame("Button", nil, raidDrawer)
+    card:SetHeight(RAID_CARD_H)
+    card:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+
+    local bg = card:CreateTexture(nil, "BACKGROUND")
+    bg:SetTexture("Interface\\Buttons\\WHITE8x8")
+    bg:SetAllPoints(card)
+    bg:SetVertexColor(0.20, 0.25, 0.22, 0.95)
+
+    local function BorderLine()
+        local t = card:CreateTexture(nil, "BORDER")
+        t:SetTexture("Interface\\Buttons\\WHITE8x8")
+        t:SetVertexColor(0.29, 0.33, 0.31, 0.85)
+        return t
+    end
+    local top = BorderLine()
+    local px = ns:PixelSize(top)
+    top:SetHeight(px)
+    top:SetPoint("TOPLEFT", card, "TOPLEFT", 0, 0)
+    top:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, 0)
+    local bottom = BorderLine()
+    bottom:SetHeight(px)
+    bottom:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 0, 0)
+    bottom:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", 0, 0)
+    local left = BorderLine()
+    left:SetWidth(px)
+    left:SetPoint("TOPLEFT", card, "TOPLEFT", 0, 0)
+    left:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 0, 0)
+    local right = BorderLine()
+    right:SetWidth(px)
+    right:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, 0)
+    right:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", 0, 0)
+
+    local hl = card:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture("Interface\\Buttons\\WHITE8x8")
+    hl:SetVertexColor(0.66, 0.70, 0.58, 0.16)
+    hl:SetAllPoints(card)
+
+    card.icon = card:CreateTexture(nil, "ARTWORK")
+    card.icon:SetSize(24, 24)
+    card.icon:SetPoint("TOPLEFT", card, "TOPLEFT", 6, -5)
+    card.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+
+    card.name = card:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    card.name:SetPoint("TOPLEFT", card, "TOPLEFT", 36, -5)
+    card.name:SetJustifyH("LEFT")
+    card.name:SetWordWrap(false)
+    card.name:SetTextColor(0.90, 0.84, 0.60)
+
+    card.count = card:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    card.count:SetPoint("TOPRIGHT", card, "TOPRIGHT", -6, -5)
+    card.count:SetJustifyH("RIGHT")
+    card.count:SetWordWrap(false)
+
+    card.barBg = card:CreateTexture(nil, "ARTWORK")
+    card.barBg:SetTexture("Interface\\Buttons\\WHITE8x8")
+    card.barBg:SetVertexColor(0.05, 0.06, 0.05, 0.90)
+    card.barBg:SetPoint("TOPLEFT", card, "TOPLEFT", 36, -23)
+    card.barBg:SetHeight(5)
+
+    card.barFill = card:CreateTexture(nil, "OVERLAY")
+    card.barFill:SetTexture("Interface\\Buttons\\WHITE8x8")
+    card.barFill:SetVertexColor(0.30, 0.78, 0.30, 1)
+    card.barFill:SetPoint("TOPLEFT", card.barBg, "TOPLEFT", 0, 0)
+    card.barFill:SetHeight(5)
+
+    card:SetScript("OnEnter", function(self)
+        if not GameTooltip or not self.raidInfo then
+            return
+        end
+        local info = self.raidInfo
+        local done, total = info.done or 0, info.total or 0
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine(info.name, 0.90, 0.84, 0.60)
+        if total > 0 and done == total then
+            GameTooltip:AddLine(string.format("Besiegte Bosse: %d / %d", done, total), 0.40, 0.90, 0.40)
+        else
+            GameTooltip:AddLine(string.format("Besiegte Bosse: %d / %d", done, total), 0.87, 0.89, 0.83)
+        end
+        GameTooltip:AddLine("Linksklick: Boss-Details öffnen", 0.72, 0.77, 0.63)
+        GameTooltip:AddLine("Rechtsklick: zuklappen", 0.72, 0.77, 0.63)
+        GameTooltip:Show()
+    end)
+    card:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    card:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then
+            expandedRaidId = nil
+            RefreshList(false)
+            return
+        end
+        if raidDrawer and raidDrawer.raidChars and ns.RaidProgress then
+            ns.RaidProgress:Show(raidDrawer.raidName, raidDrawer.raidChars)
+        end
+    end)
+
+    raidCardPool[index] = card
+    return card
+end
+
+local function LayoutRaidDrawer(item, raidChars, playerRaids, yOffset, availWidth)
+    EnsureRaidDrawer()
+    raidDrawer.raidChars = raidChars
+    raidDrawer.raidName = item.main
+
+    local usableW = math.max(RAID_CARD_MIN_W, availWidth - RAID_DRAWER_PAD_X - RAID_DRAWER_PAD_RIGHT)
+    local maxCols = math.max(1, math.floor((usableW + RAID_CARD_GAP_X) / (RAID_CARD_MIN_W + RAID_CARD_GAP_X)))
+    local cols = math.min(maxCols, #playerRaids)
+    local cardW = math.min(RAID_CARD_MAX_W, math.floor((usableW - (cols - 1) * RAID_CARD_GAP_X) / cols))
+    local barW = math.max(20, cardW - 42)
+    local nameW = math.max(40, cardW - 86)
+
+    for idx, info in ipairs(playerRaids) do
+        local col = (idx - 1) % cols
+        local line = math.floor((idx - 1) / cols)
+        local cx = RAID_DRAWER_PAD_X + col * (cardW + RAID_CARD_GAP_X)
+        local cy = RAID_DRAWER_PAD_Y + line * (RAID_CARD_H + RAID_CARD_GAP_Y)
+
+        local card = GetRaidCard(idx)
+        card.raidInfo = info
+        card:ClearAllPoints()
+        card:SetPoint("TOPLEFT", raidDrawer, "TOPLEFT", cx, -cy)
+        card:SetWidth(cardW)
+        card.icon:SetTexture(info.icon)
+        card.name:SetWidth(nameW)
+        card.name:SetText(info.name)
+
+        local done, total = info.done or 0, info.total or 0
+        card.count:SetText(string.format("%d / %d", done, total))
+        if total > 0 and done == total then
+            card.count:SetTextColor(0.40, 0.90, 0.40)
+        else
+            card.count:SetTextColor(0.87, 0.89, 0.83)
+        end
+
+        card.barBg:SetWidth(barW)
+        if done > 0 and total > 0 then
+            card.barFill:SetWidth(math.max(1, math.floor(barW * done / total)))
+            card.barFill:Show()
+        else
+            card.barFill:Hide()
+        end
+        card:Show()
+    end
+
+    for idx = #playerRaids + 1, #raidCardPool do
+        raidCardPool[idx].raidInfo = nil
+        raidCardPool[idx]:Hide()
+    end
+
+    local lines = math.ceil(#playerRaids / cols)
+    local drawerH = RAID_DRAWER_PAD_Y * 2 + lines * RAID_CARD_H + (lines - 1) * RAID_CARD_GAP_Y
+    raidDrawer:ClearAllPoints()
+    raidDrawer:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -yOffset)
+    raidDrawer:SetPoint("TOPRIGHT", scrollChild, "TOPRIGHT", 0, -yOffset)
+    raidDrawer:SetHeight(drawerH)
+    raidDrawer:Show()
+    return drawerH
+end
+
 RefreshList = function(resetScroll)
     if not scrollFrame or not scrollChild then
         return
@@ -1120,6 +1311,7 @@ RefreshList = function(resetScroll)
         ownRangeOnly and "1" or "0",
         ownRangeOnly and tostring(UnitLevel and UnitLevel("player")) or "",
         tostring(expandedId),
+        tostring(expandedRaidId),
         tostring(classFilter),
         tostring(rankFilter),
         tostring(roleFilter),
@@ -1172,9 +1364,16 @@ RefreshList = function(resetScroll)
         end
     end
 
+    local y = 0
+    local drawerShown = false
     for i, d in ipairs(display) do
         local item = d.item
         local row = GetOrCreateRow(i)
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -y)
+        row:SetPoint("TOPRIGHT", scrollChild, "TOPRIGHT", 0, -y)
+        row:SetHeight(ROW_HEIGHT)
+        y = y + ROW_HEIGHT
         ApplyRowLayout(row, layout)
 
         row.entry = item
@@ -1224,28 +1423,15 @@ RefreshList = function(resetScroll)
             if #playerRaids > 0 then
                 row.raidChars = raidChars
                 row.raidName = item.main
-                for k, btn in ipairs(row.raidHits) do
-                    local info = playerRaids[k]
-                    if info then
-                        btn.raidInfo = info
-                        btn.icon:SetTexture(info.icon)
-                        btn:Show()
-                    else
-                        btn.raidInfo = nil
-                        btn:Hide()
-                    end
-                end
-                if #playerRaids > MAX_RAID_ICONS then
-                    local extra = {}
-                    for k = MAX_RAID_ICONS + 1, #playerRaids do
-                        extra[#extra + 1] = playerRaids[k]
-                    end
-                    row.raidMore.extraRaids = extra
-                    row.raidMore.text:SetText("+" .. tostring(#extra))
-                    row.raidMore:Show()
-                else
-                    row.raidMore.extraRaids = nil
-                    row.raidMore:Hide()
+                row.raidList = playerRaids
+                row.raidItemId = item.id
+                local raidOpen = (expandedRaidId ~= nil and item.id == expandedRaidId)
+                row.raidMarker:SetText(raidOpen and "[-]" or "[+]")
+                row.raidMarker:SetTextColor(raidOpen and 0.90 or 0.66, raidOpen and 0.84 or 0.70, raidOpen and 0.60 or 0.58)
+                row.raidBtn:Show()
+                if raidOpen then
+                    y = y + LayoutRaidDrawer(item, raidChars, playerRaids, y, layout.availWidth)
+                    drawerShown = true
                 end
             else
                 ClearRaidCells(row)
@@ -1294,6 +1480,12 @@ RefreshList = function(resetScroll)
         row:Show()
     end
 
+    if raidDrawer and not drawerShown then
+        raidDrawer.raidChars = nil
+        raidDrawer.raidName = nil
+        raidDrawer:Hide()
+    end
+
     for i = #display + 1, #rowPool do
         rowPool[i].entry = nil
         rowPool[i].sub = nil
@@ -1303,7 +1495,7 @@ RefreshList = function(resetScroll)
         rowPool[i]:Hide()
     end
 
-    scrollChild:SetHeight(math.max(1, #display * ROW_HEIGHT))
+    scrollChild:SetHeight(math.max(1, y))
 
     if emptyText then
         if count == 0 then
@@ -1893,6 +2085,7 @@ local function Build(parent)
         rankDropdown:SetValue(nil)
         roleDropdown:SetValue(nil)
         sortKey, sortAsc = nil, true
+        expandedId, expandedRaidId = nil, nil
         UpdateSortLabels()
         RefreshList(true)
     end)
