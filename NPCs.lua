@@ -180,10 +180,10 @@ ns.NPCs = {
         -- WoW Forever Raids: Begegnungs-IDs und Namen aus AchievementsClassic 1.22
         -- (achievements/Achievements_ForeverDungeons.lua, ForeverKills.lua). nameDE = deutscher Client-Name
         -- (locales/forever/deDE.lua). NPC-IDs nur, wo bekannt.
-        [3337] = { name="Bandalar, Summit Guardian", nameDE="Bandalar, Hüter des Gipfels", kind="raid", instance="Hyjal Summit", npcs={249790} },
+        [3337] = { name="Bandalar", nameDE="Bandalar", kind="raid", instance="Hyjal Summit", npcs={249790} },
         [3338] = { name="Old Gloomlurker", nameDE="Alter Finsterlauerer", kind="raid", instance="Hyjal Summit", npcs={250070} },
         [3339] = { name="Time-Lost Battalion", nameDE="Zeitverlorenes Bataillon", kind="raid", instance="Hyjal Summit", npcs={} },
-        [3340] = { name="Sylvestris and Stormwraith", nameDE="Sylvestris und Sturmgeist", kind="raid", instance="Hyjal Summit", npcs={} },
+        [3340] = { name="Sylvestris Dusksong", nameDE="Sylvestris Dusksong", kind="raid", instance="Hyjal Summit", npcs={} },
         [3341] = { name="Priestess of the Eclipse", nameDE="Priesterin der Finsternis", kind="raid", instance="Hyjal Summit", npcs={} },
         [3342] = { name="The Restoration of Ala'ro", nameDE="Die Wiederherstellung von Ala'ro", kind="raid", instance="Hyjal Summit", npcs={} },
         [3343] = { name="Tracker Stillwind", nameDE="Fährtenleser Stillwind", kind="raid", instance="Hyjal Summit", npcs={} },

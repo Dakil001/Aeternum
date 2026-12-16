@@ -15,6 +15,7 @@ VersionCheck.lua
 Data.lua
 Blizzdata.lua
 NPCs.lua
+RaidProgress.lua
 Chests.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua

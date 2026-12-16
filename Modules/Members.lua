@@ -26,6 +26,7 @@ local rowPool = {}
 local searchQuery = ""
 local onlineOnly = false
 local twinksOnly = false
+local raidsOnly = false
 local maxLevelOnly = false
 local ownRangeOnly = false
 local isEditingDiscord = false
@@ -200,7 +201,8 @@ local function ComputeLayout(availWidth)
     local countW = 64
     local twinkLvlW = 38
     local twinkDotReserve = 18
-    local gaps = 44
+    local raidW = 60
+    local gaps = 44 + raidW + 6
 
     local flex = math.max(300, w - mainX - lvlW - countW - twinkLvlW - twinkDotReserve - gaps)
     local mainW = math.floor(flex * 0.25)
@@ -213,7 +215,8 @@ local function ComputeLayout(availWidth)
     local rankX = lvlX + lvlW + 6
     local roleX = rankX + rankW + 6
     local discordX = roleX + roleW + 6
-    local countX = discordX + discordW + 6
+    local raidX = discordX + discordW + 6
+    local countX = raidX + raidW + 6
     local twinkLvlX = countX + countW + 8
     local twinkDotX = twinkLvlX + twinkLvlW + 6
     local twinkTextX = twinkDotX + twinkDotReserve
@@ -230,6 +233,8 @@ local function ComputeLayout(availWidth)
         roleW = roleW,
         discordX = discordX,
         discordW = discordW,
+        raidX = raidX,
+        raidW = raidW,
         countX = countX,
         countW = countW,
         twinkLvlX = twinkLvlX,
@@ -275,6 +280,7 @@ local function UpdateHeaderLayout(layout)
     roleHeaderX = layout.roleX
     PositionRoleInfo()
     Place(headerCols.discord, layout.discordX, layout.discordW)
+    Place(headerCols.raid, layout.raidX, layout.raidW)
     Place(headerCols.count, layout.countX, layout.countW)
     Place(headerCols.twinkLvl, layout.twinkLvlX, layout.twinkLvlW)
     Place(headerCols.twink, layout.twinkDotX, layout.twinkW + 18)
@@ -303,6 +309,9 @@ local function ApplyRowLayout(row, layout)
     row.discordText:ClearAllPoints()
     row.discordText:SetPoint("LEFT", row, "LEFT", layout.discordX, 0)
     row.discordText:SetWidth(layout.discordW)
+
+    row.raidHit:ClearAllPoints()
+    row.raidHit:SetPoint("LEFT", row, "LEFT", layout.raidX + 4, 0)
 
     row.countText:ClearAllPoints()
     row.countText:SetPoint("LEFT", row, "LEFT", layout.countX, 0)
@@ -381,6 +390,40 @@ local function GetOrCreateRow(index)
         local onClick = row:GetScript("OnClick")
         if onClick then
             onClick(row, button)
+        end
+    end)
+
+    -- Raid-Symbol: nur bei Spielern, die laut Blizzdata mindestens einen Raidboss besiegt haben
+    row.raidHit = CreateFrame("Button", nil, row)
+    row.raidHit:SetSize(18, 18)
+    row.raidHit:RegisterForClicks("LeftButtonUp")
+    row.raidIcon = row.raidHit:CreateTexture(nil, "ARTWORK")
+    row.raidIcon:SetAllPoints(row.raidHit)
+    row.raidIcon:SetTexture("Interface\\Icons\\inv_misc_head_dragon_black")
+    row.raidIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    local raidHl = row.raidHit:CreateTexture(nil, "HIGHLIGHT")
+    raidHl:SetTexture("Interface\\Buttons\\WHITE8x8")
+    raidHl:SetAllPoints(row.raidHit)
+    raidHl:SetVertexColor(1, 1, 1, 0.20)
+    row.raidHit:Hide()
+    row.raidHit:SetScript("OnEnter", function(self)
+        if not GameTooltip then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine("Raid-Fortschritt", 0.72, 0.77, 0.63)
+        GameTooltip:AddLine("Klicken, um die besiegten Raid-Bosse zu sehen", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    row.raidHit:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    row.raidHit:SetScript("OnClick", function()
+        if row.raidChars and ns.RaidProgress then
+            ns.RaidProgress:Show(row.raidName, row.raidChars)
         end
     end)
 
@@ -913,10 +956,19 @@ local function CollectFilteredProfiles()
         return false
     end
 
+    local function RaidMatches(item)
+        local chars = { item.main }
+        for _, twinkName in ipairs(item.otherTwinks or {}) do
+            chars[#chars + 1] = twinkName
+        end
+        return ns.RaidProgress ~= nil and ns.RaidProgress:HasProgress(chars)
+    end
+
     local levelFilter = maxLevelOnly or (ownRangeOnly and ownLevel ~= nil)
     for _, item in ipairs(items) do
         if (not onlineOnly or item.isOnline)
             and (not twinksOnly or #item.twinkList > 0)
+            and (not raidsOnly or RaidMatches(item))
             and (not levelFilter or LevelMatches(item))
             and (not classFilter or ClassMatches(item))
             and (not rankFilter or item.rank == rankFilter)
@@ -938,6 +990,16 @@ local function CollectFilteredProfiles()
                 return item.role ~= "" and ns:LowerUTF8(item.role) or nil
             elseif sortKey == "discord" then
                 return item.discord ~= "" and ns:LowerUTF8(item.discord) or nil
+            elseif sortKey == "raid" then
+                if not ns.RaidProgress then
+                    return nil
+                end
+                local chars = { item.main }
+                for _, twinkName in ipairs(item.otherTwinks or {}) do
+                    chars[#chars + 1] = twinkName
+                end
+                local n = ns.RaidProgress:CountBosses(chars)
+                return n > 0 and n or nil
             elseif sortKey == "count" then
                 return #item.twinkList
             elseif sortKey == "twinkLvl" then
@@ -985,6 +1047,7 @@ RefreshList = function(resetScroll)
         searchQuery or "",
         onlineOnly and "1" or "0",
         twinksOnly and "1" or "0",
+        raidsOnly and "1" or "0",
         maxLevelOnly and "1" or "0",
         ownRangeOnly and "1" or "0",
         ownRangeOnly and tostring(UnitLevel and UnitLevel("player")) or "",
@@ -1057,6 +1120,8 @@ RefreshList = function(resetScroll)
             row.addonIcon:Hide()
             row.addonHit:Hide()
             row.addonChars = nil
+            row.raidChars = nil
+            row.raidHit:Hide()
             row.levelText:SetText("")
             row.rankText:SetText("")
             row.roleText:SetText("")
@@ -1082,6 +1147,19 @@ RefreshList = function(resetScroll)
             else
                 row.addonIcon:Hide()
                 row.addonHit:Hide()
+            end
+
+            local raidChars = { item.main }
+            for _, twinkName in ipairs(item.otherTwinks or {}) do
+                raidChars[#raidChars + 1] = twinkName
+            end
+            if ns.RaidProgress and ns.RaidProgress:HasProgress(raidChars) then
+                row.raidChars = raidChars
+                row.raidName = item.main
+                row.raidHit:Show()
+            else
+                row.raidChars = nil
+                row.raidHit:Hide()
             end
 
             row.levelText:SetText(item.level and tostring(item.level) or "-")
@@ -1132,6 +1210,8 @@ RefreshList = function(resetScroll)
         rowPool[i].sub = nil
         rowPool[i].addonChars = nil
         rowPool[i].addonHit:Hide()
+        rowPool[i].raidChars = nil
+        rowPool[i].raidHit:Hide()
         rowPool[i]:Hide()
     end
 
@@ -1411,10 +1491,13 @@ local function Build(parent)
     AddCheck("AeternumMembersOwnRangeCheck", "Level ±4", "ownRange", function(v)
         ownRangeOnly = v
     end)
+    AddCheck("AeternumMembersRaidsOnlyCheck", "Raids", "raids", function(v)
+        raidsOnly = v
+    end)
 
     classFilter = ns:GetFilterString("members", "class")
     do
-        local valid = { main = true, lvl = true, rank = true, role = true, discord = true, count = true, twinkLvl = true, twink = true }
+        local valid = { main = true, lvl = true, rank = true, role = true, discord = true, raid = true, count = true, twinkLvl = true, twink = true }
         local saved = ns:GetFilterString("members", "sortKey")
         sortKey = (saved and valid[saved]) and saved or nil
         sortAsc = ns:GetFilter("members", "sortAsc", true)
@@ -1597,6 +1680,7 @@ local function Build(parent)
     end)
 
     headerCols = {
+        raid = HeaderText("Raids"),
         roleInfo = roleInfoBtn,
         main = HeaderText("Main"),
         addonBtn = addonHeaderBtn,
@@ -1610,7 +1694,7 @@ local function Build(parent)
     }
 
     local SORT_LABELS = {
-        main = "Main", lvl = "Lvl", rank = "Rang", role = "Rolle", discord = "Discord",
+        main = "Main", lvl = "Lvl", rank = "Rang", role = "Rolle", discord = "Discord", raid = "Raids",
         count = "Twinks", twinkLvl = "Lvl", twink = "Twink",
     }
     local function UpdateSortLabels()
@@ -1710,7 +1794,7 @@ local function Build(parent)
         searchBox:SetText("")
         searchBox:ClearFocus()
         searchPlaceholder:Show()
-        onlineOnly, twinksOnly, maxLevelOnly, ownRangeOnly = false, false, false, false
+        onlineOnly, twinksOnly, maxLevelOnly, ownRangeOnly, raidsOnly = false, false, false, false, false
         for _, item in ipairs(filterItems) do
             if item.kind == "check" then
                 item.frame:SetChecked(false)
