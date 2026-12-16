@@ -305,6 +305,36 @@ function ns:GetDataUpdatedAtDisplay()
     return "Keine Daten"
 end
 
+-- Setzt nur Oberflaechen-Einstellungen zurueck (Filter, Transparenz, Fenstergroesse,
+-- Position, Minimap-Winkel, letzter Tab). Gespeicherte Daten (Scoreboard, Berufe,
+-- Sync-Cache ...) bleiben unberuehrt.
+local uiResetHandlers = {}
+function ns:RegisterUIReset(fn)
+    if type(fn) == "function" then
+        uiResetHandlers[#uiResetHandlers + 1] = fn
+    end
+end
+
+function ns:ResetUISettings()
+    if type(AeternumDB) ~= "table" then
+        AeternumDB = {}
+    end
+    AeternumDB.filters = nil
+    AeternumDB.transparency = nil
+    AeternumDB.point = nil
+    AeternumDB.size = nil
+    AeternumDB.minimapAngle = DEFAULT_MINIMAP_ANGLE
+    AeternumDB.lastTab = DEFAULT_TAB_ID
+
+    -- Offene Oberflaeche (Filter, Fenster, Regler) live auf Standard setzen
+    for _, fn in ipairs(uiResetHandlers) do
+        pcall(fn)
+    end
+    if ns.UI and type(ns.UI.UpdateMinimapButtonPosition) == "function" then
+        ns.UI:UpdateMinimapButtonPosition()
+    end
+end
+
 local function RegisterSlashCommands()
     SLASH_AETERNUM1 = "/aet"
     SLASH_AETERNUM2 = "/aeternum"

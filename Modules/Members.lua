@@ -31,7 +31,10 @@ local ownRangeOnly = false
 local isEditingDiscord = false
 local lastSyncedOwnUpdatedAt = nil
 local expandedId = nil
+local layoutFilters
 local classFilter = nil
+local rankFilter = nil
+local roleFilter = nil
 local sortKey = nil
 local sortAsc = true
 local sortButtons = {}
@@ -776,6 +779,25 @@ local function UpdateMembersHeaderStat()
     end
 end
 
+local ROLE_OPTIONS = {
+    { key = "Tank", label = "Tank" },
+    { key = "Heiler", label = "Heiler" },
+    { key = "DD", label = "DD" },
+}
+
+-- Enthält der Rollenwert (z. B. "Tank/DD" oder "Heiler / DD") die gesuchte Rolle?
+local function RoleHas(roleText, wanted)
+    if type(roleText) ~= "string" or roleText == "" then
+        return false
+    end
+    for part in roleText:gmatch("[^/,;|+&]+") do
+        if (part:match("^%s*(.-)%s*$")) == wanted then
+            return true
+        end
+    end
+    return false
+end
+
 local function CollectFilteredProfiles()
     local items, _, key = GetBaseItems()
     local needle = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$"))
@@ -818,12 +840,35 @@ local function CollectFilteredProfiles()
         return false
     end
 
+    -- Je Charakter: hat er die Rolle, oder (nur bei DD) gar keine Rollenangabe?
+    local function CharHasRole(roleText)
+        if type(roleText) ~= "string" or roleText == "" then
+            return roleFilter == "DD"
+        end
+        return RoleHas(roleText, roleFilter)
+    end
+
+    -- Der Spieler erscheint, sobald irgendein Charakter (Main oder Twink) passt
+    local function RoleMatches(item)
+        if CharHasRole(item.role) then
+            return true
+        end
+        for _, twink in ipairs(item.twinkList) do
+            if CharHasRole(twink.role) then
+                return true
+            end
+        end
+        return false
+    end
+
     local levelFilter = maxLevelOnly or (ownRangeOnly and ownLevel ~= nil)
     for _, item in ipairs(items) do
         if (not onlineOnly or item.isOnline)
             and (not twinksOnly or #item.twinkList > 0)
             and (not levelFilter or LevelMatches(item))
             and (not classFilter or ClassMatches(item))
+            and (not rankFilter or item.rank == rankFilter)
+            and (not roleFilter or RoleMatches(item))
             and (needle == "" or item.searchText:find(needle, 1, true) ~= nil) then
             results[#results + 1] = item
         end
@@ -893,6 +938,8 @@ RefreshList = function(resetScroll)
         ownRangeOnly and tostring(UnitLevel and UnitLevel("player")) or "",
         tostring(expandedId),
         tostring(classFilter),
+        tostring(rankFilter),
+        tostring(roleFilter),
         tostring(sortKey) .. (sortAsc and "a" or "d"),
         layout.availWidth,
     }, "|")
@@ -1246,6 +1293,9 @@ local function Build(parent)
 
     local controlsY = -106
 
+    -- Filterelemente in Reihenfolge; LayoutFilters bricht sie bei Platzmangel einzeln in die nächste Zeile um
+    local filterItems = {}
+
     local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, controlsY - 5)
     searchLabel:SetText("Suche:")
@@ -1261,12 +1311,7 @@ local function Build(parent)
     searchPlaceholder:SetPoint("LEFT", searchBox, "LEFT", 4, 0)
     searchPlaceholder:SetText("Name, Discord, Rolle...")
     -- Suchfeld so breit, dass der Beispieltext nicht darüber hinausgeht
-    do
-        local textWidth = searchPlaceholder:GetStringWidth()
-        if type(textWidth) == "number" and textWidth > 0 then
-            searchBox:SetWidth(math.max(130, math.ceil(textWidth) + 22))
-        end
-    end
+    searchBox:SetWidth(ns.UI:GetSearchBoxWidth(parent))
 
     searchBox:SetScript("OnEditFocusGained", function()
         searchPlaceholder:Hide()
@@ -1293,10 +1338,10 @@ local function Build(parent)
         self:ClearFocus()
     end)
 
-    local function AddCheck(globalName, anchor, gap, text, filterKey, onClick)
+
+    local function AddCheck(globalName, text, filterKey, onClick)
         local check = CreateFrame("CheckButton", globalName, parent, "UICheckButtonTemplate")
         check:SetSize(24, 24)
-        check:SetPoint("LEFT", anchor, "RIGHT", gap, 0)
         local label = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
         label:SetPoint("LEFT", check, "RIGHT", 2, 0)
         label:SetText(text)
@@ -1310,19 +1355,20 @@ local function Build(parent)
             onClick(value)
             RefreshList(true)
         end)
+        filterItems[#filterItems + 1] = { kind = "check", frame = check, label = label }
         return label
     end
 
-    local onlineLabel = AddCheck("AeternumMembersOnlineOnlyCheck", searchBox, 8, "Nur Online", "online", function(v)
+    AddCheck("AeternumMembersOnlineOnlyCheck", "Nur Online", "online", function(v)
         onlineOnly = v
     end)
-    local twinkLabel = AddCheck("AeternumMembersTwinksOnlyCheck", onlineLabel, 6, "Mit Twinks", "twinks", function(v)
+    AddCheck("AeternumMembersTwinksOnlyCheck", "Mit Twinks", "twinks", function(v)
         twinksOnly = v
     end)
-    local maxLabel = AddCheck("AeternumMembersMaxLevelCheck", twinkLabel, 6, "Nur 60", "max60", function(v)
+    AddCheck("AeternumMembersMaxLevelCheck", "Nur 60", "max60", function(v)
         maxLevelOnly = v
     end)
-    local rangeLabel = AddCheck("AeternumMembersOwnRangeCheck", maxLabel, 6, "Level ±4", "ownRange", function(v)
+    AddCheck("AeternumMembersOwnRangeCheck", "Level ±4", "ownRange", function(v)
         ownRangeOnly = v
     end)
 
@@ -1333,12 +1379,53 @@ local function Build(parent)
         sortKey = (saved and valid[saved]) and saved or nil
         sortAsc = ns:GetFilter("members", "sortAsc", true)
     end
-    classDropdown = ns.UI:CreateClassDropdown(parent, 134, classFilter, function(token)
+    classDropdown = ns.UI:CreateClassDropdown(parent, 122, classFilter, function(token)
         classFilter = token
         ns:SetFilterString("members", "class", token)
         RefreshList(true)
     end)
-    classDropdown:SetPoint("LEFT", rangeLabel, "RIGHT", 8, 0)
+    filterItems[#filterItems + 1] = { kind = "dropdown", frame = classDropdown }
+
+    rankFilter = ns:GetFilterString("members", "rank")
+    local function RankOptions()
+        local roster = ns:GetRoster()
+        local order, list = {}, {}
+        for name, rank in pairs(roster.rank or {}) do
+            local index = (roster.rankIndex or {})[name]
+            if type(rank) == "string" and rank ~= "" and (order[rank] == nil or (index and index < order[rank])) then
+                order[rank] = index or 99
+            end
+        end
+        for rank, index in pairs(order) do
+            list[#list + 1] = { key = rank, label = rank, index = index }
+        end
+        table.sort(list, function(x, y)
+            if x.index ~= y.index then
+                return x.index < y.index
+            end
+            return ns:LowerUTF8(x.label) < ns:LowerUTF8(y.label)
+        end)
+        return list
+    end
+    local rankDropdown = ns.UI:CreateDropdown(parent, 126, "Alle Ränge", rankFilter, RankOptions, function(key)
+        rankFilter = key
+        ns:SetFilterString("members", "rank", key)
+        RefreshList(true)
+    end)
+    filterItems[#filterItems + 1] = { kind = "dropdown", frame = rankDropdown }
+
+    roleFilter = ns:GetFilterString("members", "role")
+    if roleFilter ~= "Tank" and roleFilter ~= "Heiler" and roleFilter ~= "DD" then
+        roleFilter = nil
+    end
+    local roleDropdown = ns.UI:CreateDropdown(parent, 114, "Alle Rollen", roleFilter, function()
+        return ROLE_OPTIONS
+    end, function(key)
+        roleFilter = key
+        ns:SetFilterString("members", "role", key)
+        RefreshList(true)
+    end)
+    filterItems[#filterItems + 1] = { kind = "dropdown", frame = roleDropdown }
 
     statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 30)
@@ -1348,6 +1435,47 @@ local function Build(parent)
     local listPanel = CreateFrame("Frame", nil, parent, panelTemplate)
     listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, controlsY - 46)
     listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+
+    -- Filter fließen von links nach rechts. Nur was nicht mehr in die Zeile passt, rutscht in die nächste.
+    local FILTER_ROW_STEP = 30
+    local function LayoutFilters()
+        local avail = tonumber(parent:GetWidth()) or 0
+        if avail < 200 then
+            avail = 854
+        end
+        local x, row = 2, 0
+        for index, item in ipairs(filterItems) do
+            local width
+            if item.kind == "check" then
+                local labelWidth = tonumber(item.label:GetStringWidth())
+                width = 24 + 2 + ((labelWidth and labelWidth > 0) and labelWidth or 60)
+            else
+                width = item.frame:GetWidth() or 110
+            end
+            local gap = index == 1 and 0 or 6
+            if x > 2 and x + gap + width > avail - 4 then
+                row = row + 1
+                x, gap = 2, 0
+            end
+            x = x + gap
+            local y = controlsY - row * FILTER_ROW_STEP
+            item.frame:ClearAllPoints()
+            item.frame:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y + 1)
+            x = x + width
+        end
+        local rows = row + 1
+        -- Zweite Zeile (unter den Filtern): Suchfeld links, "x von y angezeigt" rechts
+        local secondY = controlsY - rows * FILTER_ROW_STEP
+        searchLabel:ClearAllPoints()
+        searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, secondY - 5)
+        statusText:ClearAllPoints()
+        statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, secondY - 7)
+        listPanel:ClearAllPoints()
+        listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, secondY - 28)
+        listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+    end
+    LayoutFilters()
+    layoutFilters = LayoutFilters
 
     if type(listPanel.SetBackdrop) == "function" then
         listPanel:SetBackdrop({
@@ -1470,6 +1598,9 @@ local function Build(parent)
     scrollChild:SetSize(currentAvailWidth, 1)
     scrollFrame:SetScrollChild(scrollChild)
     scrollFrame:SetScript("OnSizeChanged", function(_, width)
+        if layoutFilters then
+            layoutFilters()
+        end
         if width and width > 0 then
             local rounded = math.floor(width + 0.5)
             scrollChild:SetWidth(rounded)
@@ -1505,6 +1636,22 @@ local function Build(parent)
         end)
     end
 
+    ns:RegisterUIReset(function()
+        onlineOnly, twinksOnly, maxLevelOnly, ownRangeOnly = false, false, false, false
+        for _, item in ipairs(filterItems) do
+            if item.kind == "check" then
+                item.frame:SetChecked(false)
+            end
+        end
+        classFilter, rankFilter, roleFilter = nil, nil, nil
+        classDropdown:SetValue(nil)
+        rankDropdown:SetValue(nil)
+        roleDropdown:SetValue(nil)
+        sortKey, sortAsc = nil, true
+        UpdateSortLabels()
+        RefreshList(true)
+    end)
+
     RefreshOwnProfileUI(true)
     RefreshList(true)
 end
@@ -1515,6 +1662,9 @@ local function OnShow()
         classDropdown:Refresh()
     end
     RefreshOwnProfileUI(false)
+    if layoutFilters then
+        layoutFilters()
+    end
     if scrollFrame then
         local w = math.floor((scrollFrame:GetWidth() or 0) + 0.5)
         if w > 0 then
