@@ -240,6 +240,19 @@ local function ComputeLayout(availWidth)
     }
 end
 
+-- Info-Symbol direkt hinter dem Wort "Rolle" (auch wenn der Sortierpfeil dazukommt)
+local roleHeaderX
+local function PositionRoleInfo()
+    local fs, icon = headerCols.role, headerCols.roleInfo
+    if not fs or not icon or not headerFrame or not roleHeaderX then
+        return
+    end
+    local textWidth = tonumber(fs:GetStringWidth()) or 30
+    fs:SetWidth(math.max(30, math.ceil(textWidth) + 2))
+    icon:ClearAllPoints()
+    icon:SetPoint("LEFT", headerFrame, "LEFT", roleHeaderX + math.max(30, math.ceil(textWidth) + 2) + 4, 0)
+end
+
 local function UpdateHeaderLayout(layout)
     if not headerFrame then
         return
@@ -259,6 +272,8 @@ local function UpdateHeaderLayout(layout)
     Place(headerCols.lvl, layout.lvlX, layout.lvlW)
     Place(headerCols.rank, layout.rankX, layout.rankW)
     Place(headerCols.role, layout.roleX, layout.roleW)
+    roleHeaderX = layout.roleX
+    PositionRoleInfo()
     Place(headerCols.discord, layout.discordX, layout.discordW)
     Place(headerCols.count, layout.countX, layout.countW)
     Place(headerCols.twinkLvl, layout.twinkLvlX, layout.twinkLvlW)
@@ -1529,7 +1544,32 @@ local function Build(parent)
         end
     end)
 
+    local roleInfoBtn = CreateFrame("Frame", nil, headerFrame)
+    roleInfoBtn:SetSize(14, 14)
+    roleInfoBtn:SetFrameLevel((headerFrame:GetFrameLevel() or 1) + 10)
+    roleInfoBtn:EnableMouse(true)
+    local roleInfoIcon = roleInfoBtn:CreateTexture(nil, "ARTWORK")
+    roleInfoIcon:SetAllPoints(roleInfoBtn)
+    roleInfoIcon:SetTexture("Interface\\FriendsFrame\\InformationIcon")
+    roleInfoIcon:SetVertexColor(0.66, 0.70, 0.58, 1)
+    roleInfoBtn:SetScript("OnEnter", function(self)
+        if not GameTooltip then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine("Rolle", 0.72, 0.77, 0.63)
+        GameTooltip:AddLine("Die Rolle wird aus der Spielernotiz gelesen. Wer richtig zugeordnet werden möchte, trägt dort seine Rolle ein (Tank, Heiler, DD). Mehrere Rollen sind möglich, z. B. DD/Tank.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    roleInfoBtn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+
     headerCols = {
+        roleInfo = roleInfoBtn,
         main = HeaderText("Main"),
         addonBtn = addonHeaderBtn,
         lvl = HeaderText("Lvl"),
@@ -1549,6 +1589,7 @@ local function Build(parent)
         for key, label in pairs(SORT_LABELS) do
             ns.UI:ApplySortLabel(headerCols[key], label, sortKey == key, sortAsc)
         end
+        PositionRoleInfo()
     end
     for key in pairs(SORT_LABELS) do
         sortButtons[key] = ns.UI:AttachSortButton(headerFrame, headerCols[key], function()
