@@ -1,7 +1,5 @@
 local _, ns = ...
 
-local ROW_HEIGHT = 26
-local MAX_TOOLTIP_PLAYERS = 15
 
 local SIZE_FILTERS = {
     { key = "all", label = "Alle", size = nil, width = 48 },
@@ -13,45 +11,17 @@ local SIZE_FILTERS = {
 local rootFrame
 local scrollFrame
 local scrollChild
-local headerFrame
-local raidHeaderText
-local bossHeaderText
-local killsHeaderText
-local playersHeaderText
 local statusLeftText
 local statusRightText
 local emptyText
 
 local filterButtons = {}
 local rowPool = {}
+local RefreshListFwd
 
 local selectedSize = "all"
 local searchQuery = ""
 local currentAvailWidth = 854
-
-local function ComputeLayout(availWidth)
-    local w = (type(availWidth) == "number" and availWidth > 200) and availWidth or 854
-    local raidW = math.floor(math.max(170, math.min(240, w * 0.28)))
-    local killsW = 64
-    local playersW = 64
-    local sizeBadgeW = 46
-    local bossX = 6 + raidW + 10
-    local playersRight = 6
-    local killsRight = playersRight + playersW + 10
-    local rightEdgeX = w - killsRight - killsW - 10
-    local bossW = math.max(120, rightEdgeX - bossX)
-    return {
-        availWidth = w,
-        sizeBadgeW = sizeBadgeW,
-        raidW = raidW,
-        bossX = bossX,
-        bossW = bossW,
-        killsW = killsW,
-        killsRight = killsRight,
-        playersW = playersW,
-        playersRight = playersRight,
-    }
-end
 
 local function StyleSizeButton(btn, isActive)
     if isActive then
@@ -123,70 +93,13 @@ local function CreateSizeButton(parent, opt)
     return btn
 end
 
-local function CollectFilteredBosses()
-    local blizz = type(ns.BlizzData) == "table" and ns.BlizzData or nil
-    local raids = (blizz and type(blizz.raids) == "table") and blizz.raids or {}
-    local q = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$") or "")
-    local wantedSize = tonumber(selectedSize)
+local WHITE = "Interface\\Buttons\\WHITE8x8"
+local CHECK_OK = "Interface\\RaidFrame\\ReadyCheck-Ready"
+local CHECK_NO = "Interface\\RaidFrame\\ReadyCheck-NotReady"
+local RAID_ROW_H, BOSS_ROW_H, PLAYER_ROW_H = 46, 28, 20
 
-    local entries = {}
-    local totalBosses = 0
-
-    for _, raid in ipairs(raids) do
-        if type(raid) == "table" and type(raid.bosses) == "table" then
-            local rName = tostring(raid.name or "")
-            local rSize = tonumber(raid.size) or 0
-            local rSizeLabel = rSize > 0 and (tostring(rSize) .. "er") or ""
-            local rNameLow = ns:LowerUTF8(rName)
-            local rSizeLow = ns:LowerUTF8(rSizeLabel)
-            local sizeMatches = (not wantedSize) or (rSize == wantedSize)
-
-            for _, boss in ipairs(raid.bosses) do
-                if type(boss) == "table" then
-                    totalBosses = totalBosses + 1
-                    if sizeMatches then
-                        local bName = tostring(boss.name or "")
-                        local bPlayers = type(boss.players) == "table" and boss.players or {}
-                        local match = true
-
-                        if q ~= "" then
-                            match = false
-                            if rNameLow:find(q, 1, true)
-                                or rSizeLow:find(q, 1, true)
-                                or ns:LowerUTF8(bName):find(q, 1, true)
-                            then
-                                match = true
-                            else
-                                for _, pl in ipairs(bPlayers) do
-                                    if type(pl) == "table" and ns:LowerUTF8(tostring(pl.name or "")):find(q, 1, true) then
-                                        match = true
-                                        break
-                                    end
-                                end
-                            end
-                        end
-
-                        if match then
-                            entries[#entries + 1] = {
-                                raidId = tonumber(raid.id) or 0,
-                                raidName = rName,
-                                size = rSize,
-                                sizeLabel = rSizeLabel ~= "" and ("[" .. rSizeLabel .. "]") or "",
-                                bossId = tonumber(boss.id) or 0,
-                                bossName = bName,
-                                totalKills = tonumber(boss.totalKills) or 0,
-                                players = bPlayers,
-                            }
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    local generatedAt = blizz and tonumber(blizz.generatedAt) or nil
-    return entries, totalBosses, generatedAt
-end
+local expanded = {} -- ["raid:boss"] = true
+local raidOpen = {} -- [raidIndex] = true
 
 local function FormatGeneratedTimestamp(ts)
     if type(ts) == "number" and ts > 0 and type(date) == "function" then
@@ -198,6 +111,79 @@ local function FormatGeneratedTimestamp(ts)
     return "Stand: —"
 end
 
+-- Zeilenliste bauen: { type = "raid"|"boss"|"player", ... }
+local function BuildDisplay()
+    local blizz = type(ns.BlizzData) == "table" and ns.BlizzData or nil
+    local model = ns.RaidProgress and ns.RaidProgress:GetModel() or {}
+    local q = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$") or "")
+    local wantedSize = tonumber(selectedSize)
+
+    local display = {}
+    local totalBosses, killedBosses = 0, 0
+
+    for raidIndex, raid in ipairs(model) do
+        local sizeMatches = (not wantedSize) or (raid.size == wantedSize)
+        local total, done = #raid.bosses, 0
+        for _, boss in ipairs(raid.bosses) do
+            if #boss.players > 0 then
+                done = done + 1
+            end
+        end
+        totalBosses = totalBosses + total
+        killedBosses = killedBosses + done
+
+        if sizeMatches then
+            local sizeLabel = raid.size and raid.size > 0 and (tostring(raid.size) .. "er") or ""
+            local raidMatches = q == ""
+                or ns:LowerUTF8(raid.name):find(q, 1, true) ~= nil
+                or ns:LowerUTF8(sizeLabel):find(q, 1, true) ~= nil
+
+            local bossRows = {}
+            for bossIndex, boss in ipairs(raid.bosses) do
+                local key = raidIndex .. ":" .. bossIndex
+                local nameMatch = q ~= "" and ns:LowerUTF8(boss.name):find(q, 1, true) ~= nil
+                local playerMatch = false
+                if q ~= "" then
+                    for _, pl in ipairs(boss.players) do
+                        if ns:LowerUTF8(pl.name):find(q, 1, true) then
+                            playerMatch = true
+                            break
+                        end
+                    end
+                end
+                if raidMatches or nameMatch or playerMatch then
+                    bossRows[#bossRows + 1] = {
+                        type = "boss", boss = boss, key = key,
+                        open = expanded[key] or (playerMatch and not nameMatch and not raidMatches) or false,
+                    }
+                end
+            end
+
+            if #bossRows > 0 then
+                -- Bossliste nur bei aufgeklapptem Raid; bei aktiver Suche werden Treffer automatisch gezeigt
+                local open = (raidOpen[raidIndex] and true or false) or q ~= ""
+                display[#display + 1] = {
+                    type = "raid", raid = raid, raidIndex = raidIndex, done = done, total = total,
+                    sizeLabel = sizeLabel, open = open,
+                }
+                if open then
+                    for _, br in ipairs(bossRows) do
+                        display[#display + 1] = br
+                        if br.open then
+                            for _, pl in ipairs(br.boss.players) do
+                                display[#display + 1] = { type = "player", player = pl }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local generatedAt = blizz and tonumber(blizz.generatedAt) or nil
+    return display, totalBosses, killedBosses, generatedAt
+end
+
 local function GetOrCreateRow(index)
     local row = rowPool[index]
     if row then
@@ -205,101 +191,42 @@ local function GetOrCreateRow(index)
     end
 
     row = CreateFrame("Button", nil, scrollChild)
-    row:SetHeight(ROW_HEIGHT)
-    row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -((index - 1) * ROW_HEIGHT))
-    row:SetPoint("TOPRIGHT", scrollChild, "TOPRIGHT", 0, -((index - 1) * ROW_HEIGHT))
-    row:EnableMouse(true)
+    row:RegisterForClicks("LeftButtonUp")
 
     row.bg = row:CreateTexture(nil, "BACKGROUND")
-    row.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
+    row.bg:SetTexture(WHITE)
     row.bg:SetAllPoints(row)
-    row.bg:SetVertexColor(0.46, 0.53, 0.47, 0.00)
 
-    row.sepLine = row:CreateTexture(nil, "BORDER")
-    row.sepLine:SetTexture("Interface\\Buttons\\WHITE8x8")
-    row.sepLine:SetVertexColor(0.55, 0.60, 0.52, 0.28)
-    row.sepLine:SetHeight(ns:PixelSize(row.sepLine))
-    row.sepLine:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
-    row.sepLine:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
+    row.hl = row:CreateTexture(nil, "HIGHLIGHT")
+    row.hl:SetTexture(WHITE)
+    row.hl:SetVertexColor(0.66, 0.70, 0.58, 0.12)
+    row.hl:SetAllPoints(row)
 
-    local highlight = row:CreateTexture(nil, "HIGHLIGHT")
-    highlight:SetTexture("Interface\\Buttons\\WHITE8x8")
-    highlight:SetVertexColor(0.66, 0.70, 0.58, 0.12)
-    highlight:SetAllPoints(row)
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.check = row:CreateTexture(nil, "ARTWORK")
 
-    row.sizeText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    row.sizeText:SetPoint("LEFT", row, "LEFT", 6, 0)
-    row.sizeText:SetJustifyH("LEFT")
-    row.sizeText:SetWordWrap(false)
-    row.sizeText:SetTextColor(0.72, 0.77, 0.63)
+    row.label = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.label:SetJustifyH("LEFT")
+    row.label:SetWordWrap(false)
 
-    row.raidText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    row.raidText:SetJustifyH("LEFT")
-    row.raidText:SetWordWrap(false)
-    row.raidText:SetTextColor(0.75, 0.78, 0.70)
+    row.right = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.right:SetJustifyH("RIGHT")
+    row.right:SetWordWrap(false)
 
-    row.bossText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    row.bossText:SetJustifyH("LEFT")
-    row.bossText:SetWordWrap(false)
-    row.bossText:SetTextColor(0.87, 0.89, 0.83)
+    row.barBg = row:CreateTexture(nil, "ARTWORK")
+    row.barBg:SetTexture(WHITE)
+    row.barBg:SetVertexColor(0.05, 0.06, 0.05, 0.9)
+    row.barFill = row:CreateTexture(nil, "OVERLAY")
+    row.barFill:SetTexture(WHITE)
 
-    row.killsText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    row.killsText:SetJustifyH("RIGHT")
-    row.killsText:SetWordWrap(false)
-    row.killsText:SetTextColor(0.93, 0.94, 0.89)
-
-    row.playersText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    row.playersText:SetJustifyH("RIGHT")
-    row.playersText:SetWordWrap(false)
-    row.playersText:SetTextColor(0.75, 0.78, 0.70)
-
-    row:SetScript("OnEnter", function(self)
-        local entry = self.entry
-        if not entry or not GameTooltip then
-            return
-        end
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:ClearLines()
-        GameTooltip:AddLine(entry.bossName, 0.93, 0.94, 0.89)
-        GameTooltip:AddLine(
-            string.format("%s %s · %d Kills (%d Gildis)", entry.sizeLabel, entry.raidName, entry.totalKills, #entry.players),
-            0.72, 0.77, 0.63
-        )
-
-        local totalPlayers = #entry.players
-        if totalPlayers > 0 then
-            GameTooltip:AddLine(" ")
-            local limit = math.min(totalPlayers, MAX_TOOLTIP_PLAYERS)
-            for idx = 1, limit do
-                local pl = entry.players[idx]
-                if type(pl) == "table" then
-                    local pname = tostring(pl.name or "")
-                    local pkills = tonumber(pl.kills) or 0
-                    local r, g, b = ns:GetClassColor(pl.class, nil, 0.87, 0.89, 0.83)
-                    local rightTxt = string.format("%d %s", pkills, pkills == 1 and "Kill" or "Kills")
-                    local lk = tonumber(pl.lastKill)
-                    if lk and lk > 0 and type(date) == "function" then
-                        local ok, dstr = pcall(date, "%d.%m.%Y", lk)
-                        if ok and type(dstr) == "string" and dstr ~= "" then
-                            rightTxt = rightTxt .. " · " .. dstr
-                        end
-                    end
-                    GameTooltip:AddDoubleLine(pname, rightTxt, r, g, b, 0.80, 0.83, 0.76)
-                end
-            end
-            if totalPlayers > MAX_TOOLTIP_PLAYERS then
-                GameTooltip:AddLine(
-                    string.format("... und %d weitere", totalPlayers - MAX_TOOLTIP_PLAYERS),
-                    0.66, 0.70, 0.58
-                )
-            end
-        end
-        GameTooltip:Show()
-    end)
-
-    row:SetScript("OnLeave", function()
-        if GameTooltip then
-            GameTooltip:Hide()
+    row:SetScript("OnClick", function(self)
+        local d = self.data
+        if d and d.type == "raid" then
+            raidOpen[d.raidIndex] = not (raidOpen[d.raidIndex] and true or false)
+            RefreshListFwd(false)
+        elseif d and d.type == "boss" and #d.boss.players > 0 then
+            expanded[d.key] = not (expanded[d.key] and true or false)
+            RefreshListFwd(false)
         end
     end)
 
@@ -307,27 +234,14 @@ local function GetOrCreateRow(index)
     return row
 end
 
-local function UpdateHeaders(layout)
-    if raidHeaderText then
-        raidHeaderText:ClearAllPoints()
-        raidHeaderText:SetPoint("LEFT", headerFrame, "LEFT", 6, 0)
-        raidHeaderText:SetWidth(layout.raidW)
-    end
-    if bossHeaderText then
-        bossHeaderText:ClearAllPoints()
-        bossHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.bossX, 0)
-        bossHeaderText:SetWidth(layout.bossW)
-    end
-    if killsHeaderText then
-        killsHeaderText:ClearAllPoints()
-        killsHeaderText:SetPoint("RIGHT", headerFrame, "RIGHT", -layout.killsRight, 0)
-        killsHeaderText:SetWidth(layout.killsW)
-    end
-    if playersHeaderText then
-        playersHeaderText:ClearAllPoints()
-        playersHeaderText:SetPoint("RIGHT", headerFrame, "RIGHT", -layout.playersRight, 0)
-        playersHeaderText:SetWidth(layout.playersW)
-    end
+local function ResetRow(row)
+    row.icon:Hide()
+    row.check:Hide()
+    row.barBg:Hide()
+    row.barFill:Hide()
+    row.right:SetText("")
+    row.label:ClearAllPoints()
+    row.right:ClearAllPoints()
 end
 
 local function RefreshList(resetScroll)
@@ -335,57 +249,121 @@ local function RefreshList(resetScroll)
         return
     end
 
-    local layout = ComputeLayout(currentAvailWidth)
-    UpdateHeaders(layout)
+    local display, totalBosses, killedBosses, generatedAt = BuildDisplay()
+    local width = currentAvailWidth
+    local y = 0
 
-    local entries, totalBosses, generatedAt = CollectFilteredBosses()
-    local count = #entries
-
-    for idx, entry in ipairs(entries) do
+    for idx, d in ipairs(display) do
         local row = GetOrCreateRow(idx)
-        row.entry = entry
-        row.bg:SetVertexColor(0.46, 0.53, 0.47, (idx % 2 == 0) and 0.05 or 0.00)
+        ResetRow(row)
+        row.data = d
+        local h
+        if d.type == "raid" then
+            h = RAID_ROW_H
+            if idx > 1 then
+                y = y + 8
+            end
+            row.bg:SetVertexColor(0.20, 0.25, 0.22, 0.95)
+            row.hl:Show()
+            row.icon:SetSize(32, 32)
+            row.icon:ClearAllPoints()
+            row.icon:SetPoint("TOPLEFT", row, "TOPLEFT", 8, -7)
+            row.icon:SetTexture(d.raid.icon)
+            row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+            row.icon:Show()
+            row.label:SetFontObject("GameFontNormalLarge")
+            row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 48, -6)
+            row.label:SetWidth(math.max(100, width - 200))
+            row.label:SetText(d.raid.name .. (d.sizeLabel ~= "" and ("  [" .. d.sizeLabel .. "]") or ""))
+            row.label:SetTextColor(0.90, 0.84, 0.60)
+            row.right:SetPoint("TOPRIGHT", row, "TOPRIGHT", -12, -9)
+            row.right:SetText(string.format("%d / %d Bosse  %s", d.done, d.total, d.open and "[-]" or "[+]"))
+            if d.total > 0 and d.done == d.total then
+                row.right:SetTextColor(0.40, 0.90, 0.40)
+            else
+                row.right:SetTextColor(0.87, 0.89, 0.83)
+            end
+            local barW = math.max(40, width - 48 - 12)
+            row.barBg:ClearAllPoints()
+            row.barBg:SetPoint("TOPLEFT", row, "TOPLEFT", 48, -32)
+            row.barBg:SetSize(barW, 6)
+            row.barBg:Show()
+            if d.done > 0 and d.total > 0 then
+                row.barFill:ClearAllPoints()
+                row.barFill:SetPoint("TOPLEFT", row, "TOPLEFT", 48, -32)
+                row.barFill:SetSize(math.max(1, math.floor(barW * d.done / d.total)), 6)
+                row.barFill:SetVertexColor(0.30, 0.78, 0.30, 1)
+                row.barFill:Show()
+            end
+        elseif d.type == "boss" then
+            h = BOSS_ROW_H
+            local killed = #d.boss.players > 0
+            row.bg:SetVertexColor(0.66, 0.70, 0.58, 0.05)
+            row.hl:Show()
+            row.check:SetSize(18, 18)
+            row.check:ClearAllPoints()
+            row.check:SetPoint("LEFT", row, "LEFT", 16, 0)
+            row.check:SetTexture(killed and CHECK_OK or CHECK_NO)
+            row.check:SetAlpha(killed and 1 or 0.9)
+            row.check:Show()
+            row.label:SetFontObject("GameFontNormal")
+            row.label:SetPoint("LEFT", row, "LEFT", 42, 0)
+            row.label:SetWidth(math.max(100, width - 230))
+            local label = d.boss.name
+            if d.boss.note and d.boss.note ~= "" then
+                label = label .. "  (" .. d.boss.note .. ")"
+            end
+            row.label:SetText(label)
+            if killed then
+                row.label:SetTextColor(0.87, 0.95, 0.82)
+            else
+                row.label:SetTextColor(0.50, 0.54, 0.47)
+            end
+            row.right:SetFontObject("GameFontNormalSmall")
+            row.right:SetPoint("RIGHT", row, "RIGHT", -12, 0)
+            if killed then
+                local n = #d.boss.players
+                row.right:SetText(string.format("%d %s  %s", n, "Spieler", d.open and "[-]" or "[+]"))
+                row.right:SetTextColor(0.66, 0.70, 0.58)
+            else
+                row.right:SetText("noch nicht besiegt")
+                row.right:SetTextColor(0.45, 0.48, 0.42)
+            end
+        else
+            h = PLAYER_ROW_H
+            row.bg:SetVertexColor(0.05, 0.06, 0.05, 0.35)
+            row.hl:Hide()
+            row.label:SetFontObject("GameFontNormalSmall")
+            row.label:SetPoint("LEFT", row, "LEFT", 64, 0)
+            row.label:SetWidth(math.max(100, width - 200))
+            row.label:SetText(d.player.name)
+            row.label:SetTextColor(ns:GetClassColor(d.player.class, nil, 0.87, 0.89, 0.83))
+            row.right:SetFontObject("GameFontNormalSmall")
+            row.right:SetPoint("RIGHT", row, "RIGHT", -12, 0)
+            row.right:SetText(string.format("%dx", d.player.kills or 0))
+            row.right:SetTextColor(0.40, 0.90, 0.40)
+        end
 
-        row.sizeText:SetWidth(layout.sizeBadgeW)
-        row.sizeText:SetText(entry.sizeLabel)
-
-        local raidNameX = 6 + layout.sizeBadgeW + 2
-        local raidNameW = math.max(80, layout.raidW - layout.sizeBadgeW - 4)
-        row.raidText:ClearAllPoints()
-        row.raidText:SetPoint("LEFT", row, "LEFT", raidNameX, 0)
-        row.raidText:SetWidth(raidNameW)
-        row.raidText:SetText(ns:TruncateUTF8(entry.raidName, math.max(14, math.floor(raidNameW / 6.5))))
-
-        row.bossText:ClearAllPoints()
-        row.bossText:SetPoint("LEFT", row, "LEFT", layout.bossX, 0)
-        row.bossText:SetWidth(layout.bossW)
-        row.bossText:SetText(ns:TruncateUTF8(entry.bossName, math.max(16, math.floor(layout.bossW / 6.5))))
-
-        row.killsText:ClearAllPoints()
-        row.killsText:SetPoint("RIGHT", row, "RIGHT", -layout.killsRight, 0)
-        row.killsText:SetWidth(layout.killsW)
-        row.killsText:SetText(tostring(entry.totalKills))
-
-        row.playersText:ClearAllPoints()
-        row.playersText:SetPoint("RIGHT", row, "RIGHT", -layout.playersRight, 0)
-        row.playersText:SetWidth(layout.playersW)
-        row.playersText:SetText(tostring(#entry.players))
-
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -y)
+        row:SetPoint("TOPRIGHT", scrollChild, "TOPRIGHT", 0, -y)
+        row:SetHeight(h)
         row:Show()
+        y = y + h
     end
 
-    for idx = count + 1, #rowPool do
-        rowPool[idx].entry = nil
+    for idx = #display + 1, #rowPool do
+        rowPool[idx].data = nil
         rowPool[idx]:Hide()
     end
 
-    scrollChild:SetHeight(math.max(1, count * ROW_HEIGHT))
+    scrollChild:SetHeight(math.max(1, y))
 
     if emptyText then
         if totalBosses == 0 then
             emptyText:SetText("Noch keine Raid-Daten geladen.")
             emptyText:Show()
-        elseif count == 0 then
+        elseif #display == 0 then
             emptyText:SetText("Keine passenden Bosse gefunden.")
             emptyText:Show()
         else
@@ -394,21 +372,16 @@ local function RefreshList(resetScroll)
     end
 
     if statusLeftText then
-        statusLeftText:SetText(FormatGeneratedTimestamp(generatedAt))
+        statusLeftText:SetText(FormatGeneratedTimestamp(generatedAt) .. "   ·   Raid und Boss anklicken zum Aufklappen")
     end
     if statusRightText then
-        if totalBosses == 0 then
-            statusRightText:SetText("0 Bosse angezeigt")
-        elseif count == totalBosses then
-            statusRightText:SetText(string.format("%d Bosse angezeigt", count))
-        else
-            statusRightText:SetText(string.format("%d von %d Bossen angezeigt", count, totalBosses))
-        end
+        statusRightText:SetText(totalBosses > 0
+            and string.format("Gilde: %d von %d Bossen besiegt", killedBosses, totalBosses) or "")
     end
 
     if ns.UI and type(ns.UI.SetHeaderStats) == "function" then
         if totalBosses > 0 then
-            ns.UI:SetHeaderStats("achievements", string.format("%d Bosse erfasst", totalBosses))
+            ns.UI:SetHeaderStats("achievements", string.format("%d / %d Bosse besiegt", killedBosses, totalBosses))
         else
             ns.UI:SetHeaderStats("achievements", "")
         end
@@ -426,6 +399,7 @@ local function RefreshList(resetScroll)
         end
     end
 end
+RefreshListFwd = RefreshList
 
 local function Build(parent)
     rootFrame = parent
@@ -519,41 +493,14 @@ local function Build(parent)
         listPanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
     end
 
-    local HEADER_HEIGHT = 20
-    headerFrame = CreateFrame("Frame", nil, listPanel)
-    headerFrame:SetPoint("TOPLEFT", listPanel, "TOPLEFT", 6, -6)
-    headerFrame:SetPoint("TOPRIGHT", listPanel, "TOPRIGHT", -28, -6)
-    headerFrame:SetHeight(HEADER_HEIGHT)
-
-    local function HeaderText(text, justify)
-        local fs = headerFrame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-        fs:SetJustifyH(justify or "LEFT")
-        fs:SetWordWrap(false)
-        fs:SetText(text)
-        fs:SetTextColor(0.66, 0.70, 0.58)
-        return fs
-    end
-
-    raidHeaderText = HeaderText("Raid", "LEFT")
-    bossHeaderText = HeaderText("Boss", "LEFT")
-    killsHeaderText = HeaderText("Kills", "RIGHT")
-    playersHeaderText = HeaderText("Gildis", "RIGHT")
-
-    local headerLine = listPanel:CreateTexture(nil, "ARTWORK")
-    headerLine:SetTexture("Interface\\Buttons\\WHITE8x8")
-    headerLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
-    headerLine:SetHeight(ns:PixelSize(headerLine))
-    headerLine:SetPoint("TOPLEFT", headerFrame, "BOTTOMLEFT", 0, -1)
-    headerLine:SetPoint("TOPRIGHT", headerFrame, "BOTTOMRIGHT", 0, -1)
-
     scrollFrame = CreateFrame("ScrollFrame", "AeternumAchievementsScrollFrame", listPanel, "UIPanelScrollFrameTemplate")
-    scrollFrame:SetPoint("TOPLEFT", listPanel, "TOPLEFT", 6, -6 - HEADER_HEIGHT - 3)
+    scrollFrame:SetPoint("TOPLEFT", listPanel, "TOPLEFT", 6, -6)
     scrollFrame:SetPoint("BOTTOMRIGHT", listPanel, "BOTTOMRIGHT", -28, 6)
     scrollFrame:EnableMouseWheel(true)
     scrollFrame:SetScript("OnMouseWheel", function(self, delta)
         local current = self:GetVerticalScroll() or 0
         local maxScroll = self:GetVerticalScrollRange() or 0
-        local nextScroll = current - (delta * ROW_HEIGHT * 3)
+        local nextScroll = current - (delta * BOSS_ROW_H * 3)
         if nextScroll < 0 then
             nextScroll = 0
         elseif nextScroll > maxScroll then
