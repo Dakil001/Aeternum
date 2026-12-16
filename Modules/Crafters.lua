@@ -942,6 +942,13 @@ local function Build(parent)
     local placeholder = searchBox:CreateFontString(nil, "ARTWORK", "GameFontDisable")
     placeholder:SetPoint("LEFT", searchBox, "LEFT", 4, 0)
     placeholder:SetText("Name, Beruf, Spez...")
+    -- Suchfeld so breit, dass der Beispieltext nicht darüber hinausgeht
+    do
+        local textWidth = placeholder:GetStringWidth()
+        if type(textWidth) == "number" and textWidth > 0 then
+            searchBox:SetWidth(math.max(130, math.ceil(textWidth) + 22))
+        end
+    end
 
     searchBox:SetScript("OnEditFocusGained", function()
         placeholder:Hide()

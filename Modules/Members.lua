@@ -1260,6 +1260,13 @@ local function Build(parent)
     local searchPlaceholder = searchBox:CreateFontString(nil, "ARTWORK", "GameFontDisable")
     searchPlaceholder:SetPoint("LEFT", searchBox, "LEFT", 4, 0)
     searchPlaceholder:SetText("Name, Discord, Rolle...")
+    -- Suchfeld so breit, dass der Beispieltext nicht darüber hinausgeht
+    do
+        local textWidth = searchPlaceholder:GetStringWidth()
+        if type(textWidth) == "number" and textWidth > 0 then
+            searchBox:SetWidth(math.max(130, math.ceil(textWidth) + 22))
+        end
+    end
 
     searchBox:SetScript("OnEditFocusGained", function()
         searchPlaceholder:Hide()
@@ -1315,7 +1322,7 @@ local function Build(parent)
     local maxLabel = AddCheck("AeternumMembersMaxLevelCheck", twinkLabel, 6, "Nur 60", "max60", function(v)
         maxLevelOnly = v
     end)
-    AddCheck("AeternumMembersOwnRangeCheck", maxLabel, 6, "Level ±4", "ownRange", function(v)
+    local rangeLabel = AddCheck("AeternumMembersOwnRangeCheck", maxLabel, 6, "Level ±4", "ownRange", function(v)
         ownRangeOnly = v
     end)
 
@@ -1331,7 +1338,7 @@ local function Build(parent)
         ns:SetFilterString("members", "class", token)
         RefreshList(true)
     end)
-    classDropdown:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, controlsY)
+    classDropdown:SetPoint("LEFT", rangeLabel, "RIGHT", 8, 0)
 
     statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 30)
