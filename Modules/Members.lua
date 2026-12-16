@@ -286,6 +286,25 @@ local function UpdateHeaderLayout(layout)
     Place(headerCols.twink, layout.twinkDotX, layout.twinkW + 18)
 end
 
+local RAID_ICON_SIZE = 14
+local RAID_ICON_GAP = 3
+local MAX_RAID_ICONS = 3
+
+local function ClearRaidCells(row)
+    row.raidChars = nil
+    row.raidName = nil
+    if row.raidHits then
+        for _, btn in ipairs(row.raidHits) do
+            btn.raidInfo = nil
+            btn:Hide()
+        end
+    end
+    if row.raidMore then
+        row.raidMore.extraRaids = nil
+        row.raidMore:Hide()
+    end
+end
+
 local function ApplyRowLayout(row, layout)
     row.mainText:ClearAllPoints()
     row.mainText:SetPoint("LEFT", row, "LEFT", layout.mainX, 0)
@@ -310,8 +329,9 @@ local function ApplyRowLayout(row, layout)
     row.discordText:SetPoint("LEFT", row, "LEFT", layout.discordX, 0)
     row.discordText:SetWidth(layout.discordW)
 
-    row.raidHit:ClearAllPoints()
-    row.raidHit:SetPoint("LEFT", row, "LEFT", layout.raidX + 4, 0)
+    row.raidBox:ClearAllPoints()
+    row.raidBox:SetPoint("LEFT", row, "LEFT", layout.raidX, 0)
+    row.raidBox:SetSize(layout.raidW, 18)
 
     row.countText:ClearAllPoints()
     row.countText:SetPoint("LEFT", row, "LEFT", layout.countX, 0)
@@ -393,39 +413,87 @@ local function GetOrCreateRow(index)
         end
     end)
 
-    -- Raid-Symbol: nur bei Spielern, die laut Blizzdata mindestens einen Raidboss besiegt haben
-    row.raidHit = CreateFrame("Button", nil, row)
-    row.raidHit:SetSize(18, 18)
-    row.raidHit:RegisterForClicks("LeftButtonUp")
-    row.raidIcon = row.raidHit:CreateTexture(nil, "ARTWORK")
-    row.raidIcon:SetAllPoints(row.raidHit)
-    row.raidIcon:SetTexture("Interface\\Icons\\Ability_DualWield")
-    row.raidIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    local raidHl = row.raidHit:CreateTexture(nil, "HIGHLIGHT")
-    raidHl:SetTexture("Interface\\Buttons\\WHITE8x8")
-    raidHl:SetAllPoints(row.raidHit)
-    raidHl:SetVertexColor(1, 1, 1, 0.20)
-    row.raidHit:Hide()
-    row.raidHit:SetScript("OnEnter", function(self)
-        if not GameTooltip then
+    -- Raid-Symbole: ein Mini-Icon je Raid mit mindestens einem besiegten Boss (Blizzdata)
+    row.raidBox = CreateFrame("Frame", nil, row)
+    row.raidBox:SetSize(60, 18)
+    row.raidHits = {}
+
+    local function OpenPlayerRaidProgress()
+        if row.raidChars and ns.RaidProgress then
+            ns.RaidProgress:Show(row.raidName, row.raidChars)
+        end
+    end
+
+    for k = 1, MAX_RAID_ICONS do
+        local btn = CreateFrame("Button", nil, row.raidBox)
+        btn:SetSize(RAID_ICON_SIZE, RAID_ICON_SIZE)
+        btn:SetPoint("LEFT", row.raidBox, "LEFT", (k - 1) * (RAID_ICON_SIZE + RAID_ICON_GAP), 0)
+        btn:RegisterForClicks("LeftButtonUp")
+
+        btn.icon = btn:CreateTexture(nil, "ARTWORK")
+        btn.icon:SetAllPoints(btn)
+        btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+        local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetTexture("Interface\\Buttons\\WHITE8x8")
+        hl:SetAllPoints(btn)
+        hl:SetVertexColor(1, 1, 1, 0.25)
+
+        btn:Hide()
+        btn:SetScript("OnEnter", function(self)
+            if not GameTooltip or not self.raidInfo then
+                return
+            end
+            local info = self.raidInfo
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine(info.name, 0.90, 0.84, 0.60)
+            local done, total = info.done or 0, info.total or 0
+            if total > 0 and done == total then
+                GameTooltip:AddLine(string.format("Fortschritt: %d / %d Bosse", done, total), 0.40, 0.90, 0.40)
+            else
+                GameTooltip:AddLine(string.format("Fortschritt: %d / %d Bosse", done, total), 0.87, 0.89, 0.83)
+            end
+            GameTooltip:AddLine("Klicken für alle Raid-Bosse", 0.72, 0.77, 0.63)
+            GameTooltip:Show()
+        end)
+        btn:SetScript("OnLeave", function()
+            if GameTooltip then
+                GameTooltip:Hide()
+            end
+        end)
+        btn:SetScript("OnClick", OpenPlayerRaidProgress)
+        row.raidHits[k] = btn
+    end
+
+    row.raidMore = CreateFrame("Button", nil, row.raidBox)
+    row.raidMore:SetSize(16, RAID_ICON_SIZE)
+    row.raidMore:SetPoint("LEFT", row.raidBox, "LEFT", MAX_RAID_ICONS * (RAID_ICON_SIZE + RAID_ICON_GAP) - 2, 0)
+    row.raidMore:RegisterForClicks("LeftButtonUp")
+    row.raidMore.text = row.raidMore:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    row.raidMore.text:SetPoint("LEFT", row.raidMore, "LEFT", 0, 0)
+    row.raidMore.text:SetTextColor(0.75, 0.78, 0.70)
+    row.raidMore:Hide()
+    row.raidMore:SetScript("OnEnter", function(self)
+        if not GameTooltip or not self.extraRaids then
             return
         end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:ClearLines()
-        GameTooltip:AddLine("Raid-Fortschritt", 0.72, 0.77, 0.63)
-        GameTooltip:AddLine("Klicken, um die besiegten Raid-Bosse zu sehen", 1, 1, 1)
+        GameTooltip:AddLine("Weitere Raids", 0.90, 0.84, 0.60)
+        for _, info in ipairs(self.extraRaids) do
+            GameTooltip:AddDoubleLine(info.name, string.format("%d / %d", info.done or 0, info.total or 0),
+                0.87, 0.89, 0.83, 0.75, 0.78, 0.70)
+        end
+        GameTooltip:AddLine("Klicken für alle Raid-Bosse", 0.72, 0.77, 0.63)
         GameTooltip:Show()
     end)
-    row.raidHit:SetScript("OnLeave", function()
+    row.raidMore:SetScript("OnLeave", function()
         if GameTooltip then
             GameTooltip:Hide()
         end
     end)
-    row.raidHit:SetScript("OnClick", function()
-        if row.raidChars and ns.RaidProgress then
-            ns.RaidProgress:Show(row.raidName, row.raidChars)
-        end
-    end)
+    row.raidMore:SetScript("OnClick", OpenPlayerRaidProgress)
 
     row.levelText = ColText("LEFT")
     row.rankText = ColText("LEFT")
@@ -1120,8 +1188,7 @@ RefreshList = function(resetScroll)
             row.addonIcon:Hide()
             row.addonHit:Hide()
             row.addonChars = nil
-            row.raidChars = nil
-            row.raidHit:Hide()
+            ClearRaidCells(row)
             row.levelText:SetText("")
             row.rankText:SetText("")
             row.roleText:SetText("")
@@ -1153,13 +1220,35 @@ RefreshList = function(resetScroll)
             for _, twinkName in ipairs(item.otherTwinks or {}) do
                 raidChars[#raidChars + 1] = twinkName
             end
-            if ns.RaidProgress and ns.RaidProgress:HasProgress(raidChars) then
+            local playerRaids = ns.RaidProgress and ns.RaidProgress:GetPlayerRaids(raidChars) or {}
+            if #playerRaids > 0 then
                 row.raidChars = raidChars
                 row.raidName = item.main
-                row.raidHit:Show()
+                for k, btn in ipairs(row.raidHits) do
+                    local info = playerRaids[k]
+                    if info then
+                        btn.raidInfo = info
+                        btn.icon:SetTexture(info.icon)
+                        btn:Show()
+                    else
+                        btn.raidInfo = nil
+                        btn:Hide()
+                    end
+                end
+                if #playerRaids > MAX_RAID_ICONS then
+                    local extra = {}
+                    for k = MAX_RAID_ICONS + 1, #playerRaids do
+                        extra[#extra + 1] = playerRaids[k]
+                    end
+                    row.raidMore.extraRaids = extra
+                    row.raidMore.text:SetText("+" .. tostring(#extra))
+                    row.raidMore:Show()
+                else
+                    row.raidMore.extraRaids = nil
+                    row.raidMore:Hide()
+                end
             else
-                row.raidChars = nil
-                row.raidHit:Hide()
+                ClearRaidCells(row)
             end
 
             row.levelText:SetText(item.level and tostring(item.level) or "-")
@@ -1210,8 +1299,7 @@ RefreshList = function(resetScroll)
         rowPool[i].sub = nil
         rowPool[i].addonChars = nil
         rowPool[i].addonHit:Hide()
-        rowPool[i].raidChars = nil
-        rowPool[i].raidHit:Hide()
+        ClearRaidCells(rowPool[i])
         rowPool[i]:Hide()
     end
 

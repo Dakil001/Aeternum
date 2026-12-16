@@ -228,6 +228,36 @@ function RP:CountBosses(charNames)
     return count
 end
 
+-- Liste der Raids, in denen mindestens einer der Charaktere mindestens einen Boss besiegt hat:
+-- { { name = string, icon = string, done = number, total = number }, ... }
+function RP:GetPlayerRaids(charNames)
+    local model = BuildModel()
+    local list = {}
+    if type(charNames) ~= "table" or #charNames == 0 then
+        return list
+    end
+    for _, raid in ipairs(model) do
+        local done = 0
+        for _, boss in ipairs(raid.bosses) do
+            for _, name in ipairs(charNames) do
+                if boss.kills[name] then
+                    done = done + 1
+                    break
+                end
+            end
+        end
+        if done > 0 then
+            list[#list + 1] = {
+                name = raid.name,
+                icon = raid.icon,
+                done = done,
+                total = #raid.bosses,
+            }
+        end
+    end
+    return list
+end
+
 -- ---------------------------------------------------------------------------------------------
 -- Fenster
 -- ---------------------------------------------------------------------------------------------
