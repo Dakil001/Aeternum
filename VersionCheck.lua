@@ -6,17 +6,20 @@ local _, ns = ...
 --
 -- Geprüft wird
 --   * nach dem Login/Reload (nachdem der Austausch Zeit hatte),
---   * danach immer, wenn Daten über den Kanal gesendet oder empfangen werden.
+--   * danach immer, wenn sich der Datenstand ändert (Daten empfangen).
 -- Gemeldet wird nur die höchste gefundene Version, nie je Spieler. Dieselbe oder eine
 -- niedrigere Version wird in einer Sitzung nicht noch einmal gemeldet.
--- Verglichen wird nur, wenn beide Versionen eindeutig aus Zahlen bestehen (z. B. 0.3.1);
--- sonst wird nicht geraten und nichts gemeldet.
+-- Verglichen wird nur, wenn beide Versionen eindeutig aus Zahlen bestehen und dasselbe
+-- Schema haben: Code-Releases (SemVer, z. B. 0.5.0) und Daten-Updates (Datum, z. B. 2026.12.16)
+-- werden nie gegeneinander verglichen. Sonst wird nicht geraten und nichts gemeldet.
+-- Versionen, die länger als 14 Tage nicht gesehen wurden, bleiben außen vor.
 
 ns.VersionCheck = ns.VersionCheck or {}
 local VC = ns.VersionCheck
 
 local LOGIN_DELAY = 45     -- Sekunden nach dem Start: Zeit für den Versionsaustausch
 local CHECK_DELAY = 3      -- Sammelzeit nach Senden/Empfangen, bündelt viele Ereignisse
+local MAX_AGE = 14 * 24 * 3600 -- Sekunden, so alt darf die letzte Meldung eines Spielers sein
 local started = false
 local scheduled = false
 local reportedVersion = nil -- höchste bereits gemeldete Version dieser Sitzung (Zahlenliste)
@@ -38,6 +41,11 @@ local function ParseVersion(text)
         return nil
     end
     return parts
+end
+
+-- "date" (Daten-Update, erste Zahl >= 2000) oder "semver" (Code-Release)
+local function Scheme(parts)
+    return parts[1] >= 2000 and "date" or "semver"
 end
 
 -- -1, 0, 1 (a kleiner, gleich, größer als b)
@@ -64,8 +72,9 @@ local function Print(text)
 end
 
 -- Höchste Version unter den anderen Gildenspielern; nil, wenn keine eindeutig vergleichbar ist
-local function FindNewest()
+local function FindNewest(scheme)
     local versions = type(AeternumDB) == "table" and AeternumDB.addonVersions
+    local now = type(time) == "function" and time() or 0
     if type(versions) ~= "table" then
         return nil
     end
@@ -73,7 +82,8 @@ local function FindNewest()
     for name, rec in pairs(versions) do
         local text = type(rec) == "table" and rec.v or nil
         local parsed = ParseVersion(text)
-        if parsed and ns:IsGuildMember(name) then
+        local fresh = type(rec) == "table" and type(rec.t) == "number" and now - rec.t <= MAX_AGE
+        if parsed and fresh and Scheme(parsed) == scheme and ns:IsGuildMember(name) then
             if not best or Compare(parsed, best) > 0 then
                 best, bestText, bestCount = parsed, text, 1
             elseif Compare(parsed, best) == 0 then
@@ -90,7 +100,7 @@ function VC:Check()
     if not ownParsed then
         return false -- Entwicklungsstand oder nicht eindeutig: nicht raten
     end
-    local newest, newestText, count = FindNewest()
+    local newest, newestText, count = FindNewest(Scheme(ownParsed))
     if not newest or Compare(newest, ownParsed) <= 0 then
         return false
     end
@@ -127,20 +137,10 @@ local function Start()
     end
     started = true
 
-    -- Empfangen: jede Änderung am Datenstand (auch eine neu gemeldete Version)
+    -- Jede Änderung am Datenstand (auch eine neu gemeldete Version) löst eine gebündelte Prüfung aus
     ns:RegisterSyncListener(function()
         ScheduleCheck(CHECK_DELAY)
     end)
-
-    -- Senden: jede Nachricht, die über die Sync-Warteschlange verschickt wird
-    if ns.Sync and type(ns.Sync.Enqueue) == "function" and not VC.enqueueWrapped then
-        VC.enqueueWrapped = true
-        local original = ns.Sync.Enqueue
-        ns.Sync.Enqueue = function(self, ...)
-            ScheduleCheck(CHECK_DELAY)
-            return original(self, ...)
-        end
-    end
 
     -- Nach dem Login/Reload einmal prüfen
     ScheduleCheck(LOGIN_DELAY)
