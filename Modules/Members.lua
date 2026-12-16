@@ -377,8 +377,8 @@ local function ApplyRowLayout(row, layout)
     row.discordText:SetWidth(layout.discordW)
 
     row.raidBtn:ClearAllPoints()
-    row.raidBtn:SetPoint("LEFT", row, "LEFT", layout.raidX, 0)
-    row.raidBtn:SetSize(layout.raidW, 30)
+    row.raidBtn:SetPoint("LEFT", row, "LEFT", layout.raidX + 4, 0)
+    row.raidBtn:SetSize(34, 30)
 
     row.countText:ClearAllPoints()
     row.countText:SetPoint("LEFT", row, "LEFT", layout.countX, 0)
@@ -478,19 +478,14 @@ local function GetOrCreateRow(index)
 
     -- Raid-Symbol: Klick klappt darunter die Raid-Fortschrittszeile auf, Rechtsklick öffnet Details
     row.raidBtn = CreateFrame("Button", nil, row)
-    row.raidBtn:SetSize(60, 30)
+    row.raidBtn:SetSize(34, 30)
     row.raidBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
     row.raidIcon = row.raidBtn:CreateTexture(nil, "ARTWORK")
     row.raidIcon:SetSize(28, 28)
-    row.raidIcon:SetPoint("LEFT", row.raidBtn, "LEFT", 2, 0)
+    row.raidIcon:SetPoint("CENTER", row.raidBtn, "CENTER", 0, 0)
     row.raidIcon:SetTexCoord(0, 1, 0, 1)
     row.raidIcon:Hide()
-
-    row.raidMarker = row.raidBtn:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    row.raidMarker:SetPoint("LEFT", row.raidBtn, "LEFT", 32, 0)
-    row.raidMarker:SetTextColor(0.66, 0.70, 0.58)
-    row.raidMarker:SetText("[+]")
 
     local raidHl = row.raidBtn:CreateTexture(nil, "HIGHLIGHT")
     raidHl:SetTexture("Interface\\Buttons\\WHITE8x8")
@@ -1514,8 +1509,6 @@ RefreshList = function(resetScroll)
                     row.raidIcon:Show()
                 end
                 local raidOpen = (expandedRaidId ~= nil and item.id == expandedRaidId)
-                row.raidMarker:SetText(raidOpen and "[-]" or "[+]")
-                row.raidMarker:SetTextColor(raidOpen and 0.90 or 0.66, raidOpen and 0.84 or 0.70, raidOpen and 0.60 or 0.58)
                 row.raidBtn:Show()
                 if raidOpen then
                     row.bg:SetVertexColor(0.22, 0.27, 0.24, 0.92)
