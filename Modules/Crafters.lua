@@ -1257,7 +1257,7 @@ end
 ns:RegisterModule({
     id = "crafters",
     title = "Handwerker",
-    order = 10,
+    order = 20,
     Build = Build,
     OnShow = OnShow,
 })

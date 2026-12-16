@@ -276,6 +276,7 @@ local function RefreshList(resetScroll)
             row.label:SetWidth(math.max(100, width - 200))
             row.label:SetText(d.raid.name .. (d.sizeLabel ~= "" and ("  [" .. d.sizeLabel .. "]") or ""))
             row.label:SetTextColor(0.90, 0.84, 0.60)
+            row.right:SetFontObject("GameFontNormal")
             row.right:SetPoint("TOPRIGHT", row, "TOPRIGHT", -12, -9)
             row.right:SetText(string.format("%d / %d Bosse  %s", d.done, d.total, d.open and "[-]" or "[+]"))
             if d.total > 0 and d.done == d.total then
@@ -540,6 +541,12 @@ local function Build(parent)
 
     ns:RegisterUIReset(function()
         selectedSize = "all"
+        searchQuery = ""
+        raidOpen = {}
+        expanded = {}
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+        placeholder:Show()
         UpdateSizeButtonStyles()
         RefreshList(true)
     end)

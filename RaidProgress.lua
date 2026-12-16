@@ -495,6 +495,12 @@ local function EnsureFrame()
     content = CreateFrame("Frame", nil, scrollFrame)
     content:SetSize(CONTENT_WIDTH, 100)
     scrollFrame:SetScrollChild(content)
+    scrollFrame:EnableMouseWheel(true)
+    scrollFrame:SetScript("OnMouseWheel", function(self, delta)
+        local current = self:GetVerticalScroll() or 0
+        local maxScroll = self:GetVerticalScrollRange() or 0
+        self:SetVerticalScroll(math.max(0, math.min(maxScroll, current - delta * ROW_HEIGHT * 3)))
+    end)
 
     footText = frame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     footText:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 12, 10)

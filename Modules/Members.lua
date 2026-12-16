@@ -1835,7 +1835,7 @@ end
 ns:RegisterModule({
     id = "members",
     title = "Mitglieder",
-    order = 20,
+    order = 10,
     Build = Build,
     OnShow = OnShow,
 })
