@@ -58,6 +58,7 @@ local function Build()
         note = {},
         lowerMap = {},
         firstNameMap = {},
+        byGuid = {},
         ownName = nil,
     }
 
@@ -110,6 +111,9 @@ local function Build()
                 end
                 if type(note) == "string" and note ~= "" then
                     s.note[short] = note
+                end
+                if type(guid) == "string" and guid ~= "" then
+                    s.byGuid[guid] = short
                 end
                 if myGuid and guid == myGuid then
                     s.ownName = short

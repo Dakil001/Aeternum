@@ -37,8 +37,8 @@ local function BuildBlocks(sub)
         Head("Bedingung")
         Text(string.format("Mindestens %s des Schlachtzugs sind Gildenmitglieder (mindestens %d). Geprüft wird bei jedem Boss-Kill.", Pct(R.raidShare), R.minGuildForShare))
         Head("Herkunft der Daten")
-        Text("Zwei Quellen: die Blizzard-Daten aus dem Addon (auch für Gildenmitglieder ohne Addon) und die Zählung der Addons, die untereinander über den Gildenkanal abgeglichen wird.")
-        Text("Je Charakter gilt der höhere der beiden Werte. Blizzard-Daten haben kein Kill-Datum und zählen im Monat ihrer Erstellung. Die Addon-Zählung zählt im Monat des Kills.")
+        Text("Die Addons zeichnen jeden Boss-Kill auf, sobald er passiert, und zwar für alle Gildenmitglieder, die dabei waren (auch ohne Addon). Die Addons gleichen die Zähler über den Gildenkanal ab, dabei gilt je Zähler der höhere Wert.")
+        Text("Die Blizzard-Daten sind nur eine Ergänzung. Sie enthalten den Gesamtstand der Kills mit dem Datum des Standes. Fehlt dem lokal gespeicherten Stand eines Charakters etwas, wird die Differenz einmal pro Datenstand lokal gespeichert und dem Monat des Datenstands zugerechnet. Bereits aufgezeichnete Kills werden nie doppelt gezählt.")
         Head("Wertung")
         Text("Jeder Charakter wird für sich gewertet, Twinks werden nicht dem Main zugerechnet. Dieselben Kills zählen zusätzlich im Gildenscore (Raid-Boss).")
         return blocks
@@ -72,7 +72,7 @@ local function BuildBlocks(sub)
         kind = "table",
         header = { "Aktivität", "Punkte", "Bedingung" },
         rows = {
-            { "Raid-Boss", FormatPoints(P.raid), string.format("mind. %s Gildenmitglieder im Schlachtzug; Raid-Kills aus den Blizzard-Daten zählen mit, aber nur für Spieler mit Addon (je Charakter der höhere Wert)", Pct(R.raidShare)) },
+            { "Raid-Boss", FormatPoints(P.raid), string.format("mind. %s Gildenmitglieder im Schlachtzug; der Kill zählt für alle Gildenmitglieder, die dabei waren; fehlende Raid-Kills aus den Blizzard-Daten zählen mit, aber nur für Spieler mit Addon", Pct(R.raidShare)) },
             { "Weltboss", FormatPoints(P.world), string.format("mind. %s Gildenmitglieder in Gruppe/Schlachtzug", Pct(R.worldShare)) },
             { "Dungeon-Boss", FormatPoints(P.dungeon), string.format("mind. %d Gildenmitglieder in der Gruppe, Boss und alle Mitspieler im Levelbereich", R.dungeonMinGuild) },
             { "Elite-Kill (offene Welt)", FormatPoints(P.elite), group },
@@ -87,9 +87,9 @@ local function BuildBlocks(sub)
     Head("Regeln")
     Text("Bei den Prozentregeln müssen mindestens " .. R.minGuildForShare .. " Gildenmitglieder dabei sein, allein gibt es keine Punkte.")
     Text("Mitspieler zählen nur, wenn sie sich in derselben Zone befinden (offene Welt und Schlachtzug). Wer woanders ist, spielt nicht mit.")
-    Text("Levelbereich: Ist der Gegner oder die Quest für dich grau (zu leicht), gibt es keine Punkte. Dasselbe gilt für jeden Mitspieler, egal ob aus der Gilde oder nicht: Ist einer für den anderen zu leicht oder zu stark (zum Beispiel ein 60er mit einem 30er), gibt es keine Punkte. Was das Spiel nicht sicher anzeigt (Level, Zone), zählt nicht.")
+    Text("Levelbereich: Ist der Gegner oder die Quest für dich grau (zu leicht), gibt es keine Punkte. Dasselbe gilt für jeden Mitspieler, egal ob aus der Gilde oder nicht: Ist einer für den anderen zu leicht oder zu stark (zum Beispiel ein 60er mit einem 30er), gibt es keine Punkte. Level und Zone der Mitspieler müssen sicher lesbar sein, sonst gibt es keine Punkte. Ist nur der Level eines Bosses nicht lesbar, zählt der Boss.")
     Text("Jeder Boss-Kill zählt, egal wie oft der Boss besiegt wird. Ein einzelner Kill zählt nie doppelt. Elites und Rares zählen einmal pro Gegner, Quests einmal.")
-    Text("Jeder Spieler schreibt nur die Punkte seiner eigenen Charaktere gut. Die Addons gleichen die Punkte über den Gildenkanal ab (Vertrauensbasis).")
+    Text("Raid-Kills werden für alle anwesenden Gildenmitglieder aufgezeichnet, alle anderen Aktivitäten für den eigenen Charakter. Die Addons gleichen die Punkte über den Gildenkanal ab (Vertrauensbasis).")
     Text("Der Monatswechsel richtet sich nach der Serverzeit.")
     Text("Verlässt ein Charakter die Gilde, werden nur seine Punkte gelöscht, die anderen Charaktere behalten ihre. Beim Wiedereintritt beginnt der Charakter bei 0.")
     Head("Ansicht")

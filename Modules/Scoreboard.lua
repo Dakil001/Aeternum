@@ -124,36 +124,26 @@ end
 
 ------------------------------------------------------------------------
 -- Datenhaltung
+-- Je Charakter und Monat ein Datensatz mit Zählern. Die Zähler steigen nur. Beim Abgleich
+-- zwischen den Addons gilt je Feld der höhere Wert: Mehrere Addons zeichnen dieselben
+-- Raid-Kills auf, dadurch zählt nichts doppelt und nichts geht verloren.
+-- r = Zeitstempel der letzten Änderung auf diesem Rechner (zum Nachholen nach dem Login).
+-- bk = Raid-Kills, die aus den Blizzard-Daten ergänzt wurden (siehe ProcessBlizzdata).
 ------------------------------------------------------------------------
+local FIELDS = { "k", "raid", "world", "dungeon", "open", "pvp", "bonus", "t", "bk" }
 local dirty = {}
 local flushPending = false
-local maxRevCache = nil
+local syncDone = false
+local TryBonus, ProcessBlizzdata
 
-local function ComputeMaxRev()
-    local store = GetStore()
-    local maxRev = 0
-    if store then
-        for _, months in pairs(store.chars) do
-            for _, rec in pairs(months) do
-                if type(rec) == "table" and (tonumber(rec.r) or 0) > maxRev then
-                    maxRev = tonumber(rec.r)
-                end
-            end
-        end
-    end
-    return maxRev
-end
-
-local function GetMaxRev()
-    if not maxRevCache then
-        maxRevCache = ComputeMaxRev()
-    end
-    return maxRevCache
+local function NewRecord()
+    return { r = 0, k = 0, raid = 0, world = 0, dungeon = 0, open = 0, pvp = 0, bonus = 0, t = 0, bk = 0 }
 end
 
 local function SerializeRecord(name, mk, rec)
-    return string.format("SB|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", name, mk, rec.r or 0, rec.k or 0,
-        rec.raid or 0, rec.world or 0, rec.dungeon or 0, rec.open or 0, rec.pvp or 0, rec.bonus or 0, rec.t or 0)
+    return string.format("SB|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", name, mk, rec.r or 0, rec.k or 0,
+        rec.raid or 0, rec.world or 0, rec.dungeon or 0, rec.open or 0, rec.pvp or 0, rec.bonus or 0,
+        rec.t or 0, rec.bk or 0)
 end
 
 local function FlushDirty()
@@ -182,23 +172,45 @@ local function MarkDirty(name, mk)
     end
 end
 
--- Punkte (Hundertstel) und Boss-Kills für den eigenen Charakter gutschreiben
-local function AddPoints(charName, field, hundredths, kills, chests)
+local function GetRecord(charName, mk, create)
     local store = GetStore()
     if not store or not charName then
-        return
+        return nil
     end
-    local year, month = CurrentYearMonth()
-    local mk = MonthKey(year, month)
     local months = store.chars[charName]
     if type(months) ~= "table" then
+        if not create then
+            return nil
+        end
         months = {}
         store.chars[charName] = months
     end
     local rec = months[mk]
     if type(rec) ~= "table" then
-        rec = { r = 0, k = 0, raid = 0, world = 0, dungeon = 0, open = 0, pvp = 0, bonus = 0, t = 0 }
+        if not create then
+            return nil
+        end
+        rec = NewRecord()
         months[mk] = rec
+    end
+    return rec
+end
+
+local function Touch(charName, mk, rec)
+    rec.r = math.max(Now(), (tonumber(rec.r) or 0) + 1)
+    MarkDirty(charName, mk)
+end
+
+-- Punkte (Hundertstel), Boss-Kills und Truhen für einen Charakter im aktuellen Monat gutschreiben
+local function AddPoints(charName, field, hundredths, kills, chests, quiet)
+    if not charName then
+        return
+    end
+    local year, month = CurrentYearMonth()
+    local mk = MonthKey(year, month)
+    local rec = GetRecord(charName, mk, true)
+    if not rec then
+        return
     end
     if field and hundredths and hundredths > 0 then
         rec[field] = (rec[field] or 0) + hundredths
@@ -209,10 +221,33 @@ local function AddPoints(charName, field, hundredths, kills, chests)
     if chests and chests > 0 then
         rec.t = (rec.t or 0) + chests
     end
-    rec.r = math.max(Now(), (tonumber(rec.r) or 0) + 1)
-    maxRevCache = math.max(GetMaxRev(), rec.r)
-    MarkDirty(charName, mk)
-    ns:NotifySyncUpdated()
+    Touch(charName, mk, rec)
+    if not quiet then
+        ns:NotifySyncUpdated()
+    end
+end
+
+-- Alle Raid-Kills, die lokal für den Charakter gespeichert sind (Addon-Zählung und Ergänzungen)
+local function LocalKills(charName)
+    local store = GetStore()
+    local months = store and store.chars[charName]
+    local sum = 0
+    if type(months) == "table" then
+        for _, rec in pairs(months) do
+            if type(rec) == "table" then
+                sum = sum + (rec.k or 0) + (rec.bk or 0)
+            end
+        end
+    end
+    return sum
+end
+
+local function CreditBlizz(charName, mk, count)
+    local rec = GetRecord(charName, mk, true)
+    if rec and count > 0 then
+        rec.bk = (rec.bk or 0) + count
+        Touch(charName, mk, rec)
+    end
 end
 
 local function PurgeNonMembers()
@@ -221,23 +256,31 @@ local function PurgeNonMembers()
     if not store or not roster or not roster.loaded or #roster.names < 5 then
         return
     end
-    local removed = false
     for name in pairs(store.chars) do
         if not roster.set[name] then
             store.chars[name] = nil
-            removed = true
         end
-    end
-    if removed then
-        maxRevCache = nil
     end
 end
 
 ------------------------------------------------------------------------
 -- Abgleich zwischen den Addons
+-- Live: Geänderte Datensätze gehen kurz nach der Änderung an die Gilde.
+-- Nach dem Login: SBHELLO mit dem Zeitpunkt des letzten Nachholens. Wer neuere Datensätze hat,
+-- meldet per Flüstern die Anzahl (SBHAVE, auch 0). Von höchstens drei Antwortenden werden die
+-- Datensätze angefordert (SBREQ). Anfragen werden gedrosselt, damit die Warteschlange nicht staut.
 ------------------------------------------------------------------------
+local COLLECT_WINDOW = 10
+local MAX_REQ_SENDERS = 3
+local MAX_REQ_RECORDS = 300
+local HELLO_COOLDOWN = 120
+local REQ_COOLDOWN = 60
+local SINCE_MARGIN = 3600
+local MAX_RESPONDERS = 40
+
 local collecting = false
-local bestRev, bestSender = 0, nil
+local responders = {}
+local helloSeen, reqServed = {}, {}
 
 local function ParseNumber(text, minV, maxV)
     local n = tonumber(text)
@@ -253,105 +296,167 @@ local function HandleRecord(parts)
         return
     end
     local mk = ParseNumber(parts[3], 200001, 999912)
-    local rev = ParseNumber(parts[4], 1, Now() + MAX_FUTURE_TS)
-    if not mk or not rev or mk % 100 < 1 or mk % 100 > 12 then
+    if not mk or mk % 100 < 1 or mk % 100 > 12 or not ParseNumber(parts[4], 0, 4294967295) then
         return
     end
     local values = {}
-    for i = 5, 11 do
-        local v = ParseNumber(parts[i], 0, 100000000)
+    for i, field in ipairs(FIELDS) do
+        local v = ParseNumber(parts[4 + i], 0, 100000000)
         if not v then
             return
         end
-        values[#values + 1] = v
+        values[field] = v
     end
-    local store = GetStore()
-    if not store then
+    if not GetStore() then
         return
     end
-    local months = store.chars[name]
-    if type(months) ~= "table" then
-        months = {}
-        store.chars[name] = months
+    local rec = GetRecord(name, mk, false)
+    local merged = rec or NewRecord()
+    local changed = false
+    for _, field in ipairs(FIELDS) do
+        if values[field] > (merged[field] or 0) then
+            merged[field] = values[field]
+            changed = true
+        end
     end
-    local existing = months[mk]
-    if type(existing) == "table" and (tonumber(existing.r) or 0) >= rev then
+    if not changed then
         return
     end
-    -- 12. Feld (Truhen) fehlt bei älteren Addon-Versionen: dann den vorhandenen Wert behalten
-    local chests = parts[12] ~= nil and ParseNumber(parts[12], 0, 100000000) or nil
-    if parts[12] ~= nil and not chests then
-        return
+    if not rec then
+        GetStore().chars[name] = GetStore().chars[name] or {}
+        GetStore().chars[name][mk] = merged
     end
-    if chests == nil then
-        chests = type(existing) == "table" and (existing.t or 0) or 0
-    end
-    months[mk] = {
-        r = rev, k = values[1], raid = values[2], world = values[3],
-        dungeon = values[4], open = values[5], pvp = values[6], bonus = values[7], t = chests,
-    }
-    maxRevCache = math.max(GetMaxRev(), rev)
+    merged.r = math.max(Now(), (tonumber(merged.r) or 0) + 1)
     ns:NotifySyncUpdated()
 end
 
-local function HandleHello(parts, _, _, sender)
-    local theirRev = tonumber(parts[2]) or 0
-    local mine = GetMaxRev()
-    if mine > theirRev and ns.Sync then
-        ns.Sync:After(math.random(1, 4), function()
-            ns.Sync:Enqueue("SBHAVE|" .. mine, "WHISPER", sender)
-        end)
+-- Datensätze mit r > since, neueste zuerst
+local function RecordsSince(since, limit)
+    local store = GetStore()
+    local list = {}
+    if store then
+        for name, months in pairs(store.chars) do
+            for mk, rec in pairs(months) do
+                if type(rec) == "table" and (tonumber(rec.r) or 0) > since then
+                    list[#list + 1] = { name = name, mk = mk, rec = rec }
+                end
+            end
+        end
     end
+    table.sort(list, function(a, b)
+        return (a.rec.r or 0) > (b.rec.r or 0)
+    end)
+    if limit then
+        while #list > limit do
+            list[#list] = nil
+        end
+    end
+    return list
+end
+
+local function HandleHello(parts, _, _, sender)
+    local since = ParseNumber(parts[2], 0, 4294967295)
+    if not since or not sender or not ns.Sync then
+        return
+    end
+    local now = Now()
+    if now - (helloSeen[sender] or -HELLO_COOLDOWN) < HELLO_COOLDOWN then
+        return
+    end
+    helloSeen[sender] = now
+    local count = #RecordsSince(since)
+    ns.Sync:After(math.random(1, 6), function()
+        ns.Sync:Enqueue("SBHAVE|" .. count, "WHISPER", sender)
+    end)
 end
 
 local function HandleHave(parts, _, _, sender)
-    if not collecting then
+    if not collecting or not sender or responders[sender] ~= nil then
         return
     end
-    local rev = tonumber(parts[2]) or 0
-    if rev > bestRev then
-        bestRev = rev
-        bestSender = sender
+    local count = ParseNumber(parts[2], 0, 1000000)
+    if not count then
+        return
+    end
+    local known = 0
+    for _ in pairs(responders) do
+        known = known + 1
+    end
+    if known < MAX_RESPONDERS then
+        responders[sender] = count
     end
 end
 
 local function HandleReq(parts, _, _, sender)
-    local since = tonumber(parts[2]) or 0
-    local store = GetStore()
-    if not store or not ns.Sync then
+    local since = ParseNumber(parts[2], 0, 4294967295)
+    if not since or not sender or not ns.Sync then
         return
     end
-    for name, months in pairs(store.chars) do
-        for mk, rec in pairs(months) do
-            if type(rec) == "table" and (tonumber(rec.r) or 0) > since then
-                ns.Sync:Enqueue(SerializeRecord(name, mk, rec), "WHISPER", sender)
+    local now = Now()
+    if now - (reqServed[sender] or -REQ_COOLDOWN) < REQ_COOLDOWN then
+        return
+    end
+    reqServed[sender] = now
+    for _, entry in ipairs(RecordsSince(since, MAX_REQ_RECORDS)) do
+        ns.Sync:Enqueue(SerializeRecord(entry.name, entry.mk, entry.rec), "WHISPER", sender)
+    end
+end
+
+-- Nach dem Nachholen: Blizzard-Ergänzung und Rang-Bonus (beides braucht den abgeglichenen Stand)
+local function FinishSync()
+    syncDone = true
+    if ProcessBlizzdata then
+        ProcessBlizzdata()
+    end
+    if TryBonus then
+        TryBonus()
+    end
+end
+
+local function BeginCatchup()
+    local store = GetStore()
+    local started = Now()
+    local since = math.max(0, (store and tonumber(store.lastSync) or 0) - SINCE_MARGIN)
+    collecting = true
+    responders = {}
+    ns.Sync:Enqueue("SBHELLO|" .. since, "GUILD")
+    ns.Sync:After(COLLECT_WINDOW, function()
+        collecting = false
+        local list, answered = {}, false
+        for sender, count in pairs(responders) do
+            answered = true
+            if count > 0 then
+                list[#list + 1] = { sender = sender, count = count }
             end
         end
-    end
+        table.sort(list, function(a, b)
+            if a.count ~= b.count then
+                return a.count > b.count
+            end
+            return a.sender < b.sender
+        end)
+        local expected = 0
+        for i = 1, math.min(MAX_REQ_SENDERS, #list) do
+            ns.Sync:Enqueue("SBREQ|" .. since, "WHISPER", list[i].sender)
+            expected = expected + math.min(list[i].count, MAX_REQ_RECORDS)
+        end
+        if answered and store then
+            store.lastSync = started
+        end
+        ns.Sync:After(10 + math.min(90, expected * 0.4), FinishSync)
+    end)
 end
 
 local function StartSync()
     if not ns.Sync then
+        syncDone = true
         return
     end
     ns.Sync:RegisterHandler("SB", HandleRecord)
     ns.Sync:RegisterHandler("SBHELLO", HandleHello)
     ns.Sync:RegisterHandler("SBHAVE", HandleHave)
     ns.Sync:RegisterHandler("SBREQ", HandleReq)
-
-    ns.Sync:After(math.random(20, 40), function()
-        collecting = true
-        bestRev = GetMaxRev()
-        bestSender = nil
-        ns.Sync:Enqueue("SBHELLO|" .. GetMaxRev(), "GUILD")
-        ns.Sync:After(3.0, function()
-            collecting = false
-            if bestSender then
-                ns.Sync:Enqueue("SBREQ|" .. GetMaxRev(), "WHISPER", bestSender)
-                bestSender = nil
-            end
-        end)
-    end)
+    ns.Sync:After(math.random(20, 40), BeginCatchup)
 end
 
 ------------------------------------------------------------------------
@@ -462,12 +567,37 @@ local function IsConnected(unit)
     return not ok or connected ~= false
 end
 
+-- Gehört die Einheit zur Gilde? UnitName liefert auf Forever nur den Vornamen, deshalb zuerst die GUID
+-- gegen die Gildenliste, dann GetGuildInfo (Gildenname) mit Namensauflösung. Rückgabe: ist Gilde, Charaktername
+local function UnitGuildChar(unit, isMe)
+    if isMe then
+        local own = OwnChar()
+        return own ~= nil, own
+    end
+    local roster = ns:GetRoster(30)
+    if type(UnitGUID) == "function" and roster and roster.byGuid then
+        local ok, guid = pcall(UnitGUID, unit)
+        if ok and type(guid) == "string" and not IsSecret(guid) and roster.byGuid[guid] then
+            return true, roster.byGuid[guid]
+        end
+    end
+    if type(GetGuildInfo) == "function" then
+        local ok, guildName = pcall(GetGuildInfo, unit)
+        if ok and type(guildName) == "string" and not IsSecret(guildName) and guildName == ns.GUILD_NAME then
+            local okName, raw = pcall(UnitName, unit)
+            return true, (okName and type(raw) == "string") and ns:ResolveGuildMemberName(raw) or nil
+        end
+    end
+    return false, nil
+end
+
 -- scope "zone": nur Mitspieler in meiner Zone zählen (offene Welt)
 -- scope "roster": Schlachtzug, Zone laut Schlachtzugsliste
 -- scope nil: Instanz/Schlachtfeld, alle Gruppenmitglieder zählen
--- Rückgabe: Anzahl Mitspieler, davon Gilde, Levelbereich eingehalten (ja/nein)
+-- Rückgabe: Anzahl Mitspieler, davon Gilde, Levelbereich eingehalten (ja/nein), Charakternamen der Gildenmitglieder
 local function GroupInfo(scope)
     local total, guild, levelOk = 0, 0, true
+    local names = {}
     local myLevel = ReadLevel("player")
     if not myLevel then
         levelOk = false
@@ -476,13 +606,13 @@ local function GroupInfo(scope)
     if scope == "zone" then
         myZone = ZoneKey("player")
         if not myZone then
-            return 0, 0, false
+            return 0, 0, false, names
         end
     elseif scope == "roster" then
         local ok, zone = pcall(GetRealZoneText)
         myZoneName = ok and type(zone) == "string" and zone ~= "" and zone or nil
         if not myZoneName then
-            return 0, 0, false
+            return 0, 0, false, names
         end
     end
 
@@ -510,9 +640,12 @@ local function GroupInfo(scope)
             end
         end
         total = total + 1
-        local name = UnitName(unit)
-        if known and name and ns:IsGuildMember(name) then
+        local isGuild, charName = UnitGuildChar(unit, isMe)
+        if known and isGuild then
             guild = guild + 1
+            if charName then
+                names[#names + 1] = charName
+            end
         end
         if not isMe and IsConnected(unit) then
             local level = ReadLevel(unit)
@@ -533,7 +666,7 @@ local function GroupInfo(scope)
     else
         Check("player")
     end
-    return total, guild, levelOk
+    return total, guild, levelOk, names
 end
 SB.GroupInfo = GroupInfo
 
@@ -543,13 +676,37 @@ local function ReadBossTriviality()
     if type(UnitIsTrivial) ~= "function" or type(UnitExists) ~= "function" then
         return
     end
-    for index = 1, 5 do
-        local unit = "boss" .. index
+    local function Read(unit, needAttackable)
         local okExists, exists = pcall(UnitExists, unit)
-        if okExists and exists and not IsSecret(exists) then
-            local ok, trivial = pcall(UnitIsTrivial, unit)
-            if ok and trivial ~= nil and not IsSecret(trivial) then
-                encounterTrivial = (trivial == true)
+        if not okExists or not exists or IsSecret(exists) then
+            return nil
+        end
+        if needAttackable then
+            local okAtk, canAttack = pcall(UnitCanAttack, "player", unit)
+            if not okAtk or canAttack ~= true then
+                return nil
+            end
+        end
+        local ok, trivial = pcall(UnitIsTrivial, unit)
+        if ok and type(trivial) == "boolean" and not IsSecret(trivial) then
+            return trivial
+        end
+        return nil
+    end
+    -- Boss-Einheiten wie in AchievementsClassic ...
+    for index = 1, 5 do
+        local trivial = Read("boss" .. index, false)
+        if trivial ~= nil then
+            encounterTrivial = trivial
+            return
+        end
+    end
+    -- ... viele Classic-Dungeonbosse haben keine: dann das angreifbare Ziel von Spieler und Gruppe
+    if type(UnitCanAttack) == "function" then
+        for _, unit in ipairs({ "target", "focus", "party1target", "party2target", "party3target", "party4target" }) do
+            local trivial = Read(unit, true)
+            if trivial ~= nil then
+                encounterTrivial = trivial
                 return
             end
         end
@@ -580,14 +737,23 @@ local function OnEncounterEnd(encounterID, _, _, _, success)
     local info = ns.NPCs and ns.NPCs.encounters and ns.NPCs.encounters[encounterID]
 
     if instanceType == "raid" then
-        local total, guild, levelOk = GroupInfo("roster")
+        local total, guild, levelOk, names = GroupInfo("roster")
         if levelOk and trivial ~= true and ShareReached(total, guild, R.raidShare) then
             lastEncounter[encounterID] = now
-            AddPoints(me, "raid", R.points.raid, 1)
+            -- Der Kill zählt für alle Gildenmitglieder, die dabei waren (auch ohne Addon)
+            local credited = { [me] = true }
+            AddPoints(me, "raid", R.points.raid, 1, nil, true)
+            for _, name in ipairs(names) do
+                if not credited[name] then
+                    credited[name] = true
+                    AddPoints(name, "raid", R.points.raid, 1, nil, true)
+                end
+            end
+            ns:NotifySyncUpdated()
         end
     elseif instanceType == "party" then
         local _, guild, levelOk = GroupInfo()
-        if levelOk and trivial == false and guild >= R.dungeonMinGuild then
+        if levelOk and trivial ~= true and guild >= R.dungeonMinGuild then
             lastEncounter[encounterID] = now
             AddPoints(me, "dungeon", R.points.dungeon)
         end
@@ -900,8 +1066,8 @@ end
 -- Rang-Bonus: einmal pro Monat und Main, beim ersten Login im Monat
 local bonusPending = true
 
-local function TryBonus()
-    if not bonusPending then
+function TryBonus()
+    if not bonusPending or not syncDone then
         return
     end
     local me = OwnChar()
@@ -993,6 +1159,9 @@ local function StartEvents()
 
     ns:RegisterRosterListener(function()
         PurgeNonMembers()
+        if ProcessBlizzdata then
+            ProcessBlizzdata()
+        end
         TryBonus()
     end)
 end
@@ -1000,13 +1169,14 @@ end
 ------------------------------------------------------------------------
 -- Auswertung für die Anzeige
 ------------------------------------------------------------------------
-local blizzTotals
+local blizzTotals, blizzTotalsSource
 
 local function GetBlizzTotals()
-    if blizzTotals then
+    if blizzTotals and blizzTotalsSource == ns.BlizzData then
         return blizzTotals
     end
     blizzTotals = {}
+    blizzTotalsSource = ns.BlizzData
     local data = ns.BlizzData
     if type(data) == "table" and type(data.raids) == "table" then
         for _, raid in ipairs(data.raids) do
@@ -1022,13 +1192,38 @@ local function GetBlizzTotals()
     return blizzTotals
 end
 
-local function BlizzMonthKey()
-    local stamp = ns.BlizzData and tonumber(ns.BlizzData.generatedAt)
-    if stamp then
-        local t = date("*t", stamp)
-        return MonthKey(t.year, t.month)
+-- Blizzard-Daten sind nur eine Ergänzung. Sie enthalten den Gesamtstand der Kills je Spieler
+-- (Datum des Standes: generatedAt). Aufgezeichnet werden die Kills vom Addon, wenn sie passieren.
+-- Gibt es einen neueren Stand, wird je Spieler nur die Differenz zum lokal gespeicherten Stand
+-- (Addon-Zählung plus frühere Ergänzungen) im Monat des Datenstands gutgeschrieben und lokal
+-- gespeichert. Ein bereits verarbeiteter Stand wird nicht noch einmal gebucht; fehlen die
+-- Blizzard-Daten später, bleiben die gespeicherten Werte erhalten.
+function ProcessBlizzdata()
+    local store = GetStore()
+    local data = ns.BlizzData
+    if not store or not syncDone or type(data) ~= "table" then
+        return
     end
-    return 0
+    local stand = tonumber(data.generatedAt)
+    if not stand or stand <= (tonumber(store.blizzStand) or 0) then
+        return
+    end
+    local roster = ns:GetRoster()
+    if not roster or not roster.loaded then
+        return
+    end
+    local t = date("*t", stand)
+    local mk = MonthKey(t.year, t.month)
+    for name, total in pairs(GetBlizzTotals()) do
+        if roster.set[name] then
+            local missing = total - LocalKills(name)
+            if missing > 0 then
+                CreditBlizz(name, mk, missing)
+            end
+        end
+    end
+    store.blizzStand = stand
+    ns:NotifySyncUpdated()
 end
 
 -- Jeder Charakter zählt für sich (Twinks werden nicht dem Main zugerechnet).
@@ -1109,20 +1304,25 @@ local function Aggregate(sub, mode, year, month)
     end
 
     if store then
-        local addonKills = {}
+        local addonChars = sub == "guild" and BuildAddonChars() or nil
         for name, months in pairs(store.chars) do
             local item = map[name]
             if item then
                 for mk, rec in pairs(months) do
                     if type(rec) == "table" and PeriodMatches(mk, mode, year, month) then
-                        addonKills[name] = (addonKills[name] or 0) + (rec.k or 0)
                         if sub == "chest" then
                             local count = rec.t or 0
                             if count > 0 then
                                 local e = Entry(item)
                                 e.value = e.value + count
                             end
-                        elseif sub ~= "raid" then
+                        elseif sub == "raid" then
+                            local count = (rec.k or 0) + (rec.bk or 0)
+                            if count > 0 then
+                                local e = Entry(item)
+                                e.value = e.value + count
+                            end
+                        else
                             local e = Entry(item)
                             for _, cat in ipairs(CATEGORIES) do
                                 local v = rec[cat.key] or 0
@@ -1131,44 +1331,15 @@ local function Aggregate(sub, mode, year, month)
                                     e.value = e.value + v
                                 end
                             end
+                            -- Ergänzte Raid-Kills aus den Blizzard-Daten zählen hier nur für Spieler mit Addon
+                            local bk = rec.bk or 0
+                            if bk > 0 and addonChars[name] then
+                                local pts = bk * SB.RULES.points.raid
+                                e.cats.raid = (e.cats.raid or 0) + pts
+                                e.value = e.value + pts
+                            end
                         end
                     end
-                end
-            end
-        end
-
-        if sub == "guild" then
-            -- Blizzard-Kills ergänzen die Raid-Punkte, aber nur für Spieler mit Addon.
-            if PeriodMatches(BlizzMonthKey(), mode, year, month) then
-                local addonChars = BuildAddonChars()
-                for name, count in pairs(GetBlizzTotals()) do
-                    local item = map[name]
-                    local extra = count - (addonKills[name] or 0)
-                    if item and addonChars[name] and extra > 0 then
-                        local e = Entry(item)
-                        local pts = extra * SB.RULES.points.raid
-                        e.cats.raid = (e.cats.raid or 0) + pts
-                        e.value = e.value + pts
-                    end
-                end
-            end
-        elseif sub == "raid" then
-            -- Blizzard-Daten haben kein Kill-Datum: sie zählen im Monat ihrer Erstellung (generatedAt).
-            local blizz = PeriodMatches(BlizzMonthKey(), mode, year, month) and GetBlizzTotals() or nil
-            local perChar = {}
-            for name, count in pairs(addonKills) do
-                perChar[name] = count
-            end
-            if blizz then
-                for name, count in pairs(blizz) do
-                    if map[name] and count > (perChar[name] or 0) then
-                        perChar[name] = count
-                    end
-                end
-            end
-            for name, count in pairs(perChar) do
-                if count > 0 then
-                    Entry(map[name]).value = Entry(map[name]).value + count
                 end
             end
         end
@@ -1412,7 +1583,7 @@ end
 local function PanelTitle(panel)
     local y, m = PanelPeriod(panel)
     if panel.mode == "month" then
-        return string.format("Monat · %s %d", MONTH_NAMES[m], y)
+        return string.format("Monat · %s %d", MONTH_SHORT[m], y)
     elseif panel.mode == "year" then
         return string.format("Jahr · %d", y)
     end
@@ -1509,7 +1680,7 @@ local function RefreshList()
     end
     descText:SetText(SUB_DESCRIPTIONS[state.sub] or "")
     if state.sub == "raid" then
-        noteText:SetText("Je Charakter der höhere Wert aus Addon- und Blizzard-Daten. Blizzard-Daten zählen im Monat ihrer Erstellung.")
+        noteText:SetText("Fehlende Kills ergänzen die Blizzard-Daten (Monat des Datenstands).")
     elseif state.sub == "chest" then
         noteText:SetText("Geplünderte Schatztruhen je Charakter, gezählt wie in AchievementsClassic.")
     else
@@ -1517,7 +1688,8 @@ local function RefreshList()
     end
     if ns.UI and type(ns.UI.SetHeaderStats) == "function" then
         local total = panels[3]
-        ns.UI:SetHeaderStats("scoreboard", string.format("Spieler mit Punkten: %d", total and total.rowCount or 0))
+        local label = (state.sub == "raid" and "Spieler mit Kills") or (state.sub == "chest" and "Spieler mit Truhen") or "Spieler mit Punkten"
+        ns.UI:SetHeaderStats("scoreboard", string.format("%s: %d", label, total and total.rowCount or 0))
     end
 end
 
@@ -1772,6 +1944,12 @@ SB.Debug = {
     TryBonus = TryBonus,
     HandleRecord = HandleRecord,
     HandleHello = HandleHello,
+    HandleHave = HandleHave,
+    BeginCatchup = BeginCatchup,
+    FinishSync = FinishSync,
+    ProcessBlizzdata = ProcessBlizzdata,
+    LocalKills = LocalKills,
+    RecordsSince = RecordsSince,
     HandleReq = HandleReq,
     SerializeRecord = SerializeRecord,
     Aggregate = Aggregate,
