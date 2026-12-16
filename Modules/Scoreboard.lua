@@ -20,7 +20,6 @@ SB.RULES = {
         quest = 2,       -- Quest in der offenen Welt
         pvpWin = 10,     -- Schlachtfeld gewonnen
         pvpLoss = 5,     -- Schlachtfeld verloren
-        bonus = 100,     -- Rang-Bonus pro Monat
     },
     raidShare = 0.80,        -- Raid: Anteil Gildenmitglieder im Schlachtzug
     worldShare = 0.80,       -- Weltboss: Anteil Gildenmitglieder in Gruppe/Schlachtzug
@@ -29,12 +28,6 @@ SB.RULES = {
     dungeonMinGuild = 3,     -- Dungeon: mind. so viele Gildenmitglieder in der Gruppe
     openWorldMinGuild = 2,   -- Offene Welt: mind. so viele Gildenmitglieder in der Gruppe
     maxLevel = 60,           -- Stufen-Skalierung der Quests: Faktor = Stufe / maxLevel (höchstens 1)
-    bonusRanks = {
-        ["Gildenmeister"] = true,
-        ["Offizier"] = true,
-        ["Raid-Lead"] = true,
-        ["Gildenbanker"] = true,
-    },
 }
 
 local CATEGORIES = {
@@ -43,7 +36,6 @@ local CATEGORIES = {
     { key = "dungeon", label = "Dungeon" },
     { key = "open", label = "Offene Welt" },
     { key = "pvp", label = "PvP" },
-    { key = "bonus", label = "Rang-Bonus" },
 }
 
 local MONTH_NAMES = {
@@ -130,19 +122,27 @@ end
 -- Raid-Kills auf, dadurch zählt nichts doppelt und nichts geht verloren.
 -- r = Zeitstempel der letzten Änderung auf diesem Rechner (zum Nachholen nach dem Login).
 ------------------------------------------------------------------------
-local FIELDS = { "k", "raid", "world", "dungeon", "open", "pvp", "bonus", "t" }
+-- Drahtformat: SB|name|mk|r|k|raid|world|dungeon|open|pvp|0|t
+-- Slot 11 bleibt als reserviertes 0-Feld erhalten, damit t (Truhen) auf Index 12 kompatibel bleibt.
+local FIELD_SLOTS = {
+    { key = "k", index = 5 },
+    { key = "raid", index = 6 },
+    { key = "world", index = 7 },
+    { key = "dungeon", index = 8 },
+    { key = "open", index = 9 },
+    { key = "pvp", index = 10 },
+    { key = "t", index = 12 },
+}
 local dirty = {}
 local flushPending = false
-local syncDone = false
-local TryBonus
 
 local function NewRecord()
-    return { r = 0, k = 0, raid = 0, world = 0, dungeon = 0, open = 0, pvp = 0, bonus = 0, t = 0 }
+    return { r = 0, k = 0, raid = 0, world = 0, dungeon = 0, open = 0, pvp = 0, t = 0 }
 end
 
 local function SerializeRecord(name, mk, rec)
-    return string.format("SB|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", name, mk, rec.r or 0, rec.k or 0,
-        rec.raid or 0, rec.world or 0, rec.dungeon or 0, rec.open or 0, rec.pvp or 0, rec.bonus or 0,
+    return string.format("SB|%s|%d|%d|%d|%d|%d|%d|%d|%d|0|%d", name, mk, rec.r or 0, rec.k or 0,
+        rec.raid or 0, rec.world or 0, rec.dungeon or 0, rec.open or 0, rec.pvp or 0,
         rec.t or 0)
 end
 
@@ -276,13 +276,16 @@ local function HandleRecord(parts)
     if not mk or mk % 100 < 1 or mk % 100 > 12 or not ParseNumber(parts[4], 0, 4294967295) then
         return
     end
+    if not ParseNumber(parts[11], 0, 100000000) then
+        return
+    end
     local values = {}
-    for i, field in ipairs(FIELDS) do
-        local v = ParseNumber(parts[4 + i], 0, 100000000)
+    for _, spec in ipairs(FIELD_SLOTS) do
+        local v = ParseNumber(parts[spec.index], 0, 100000000)
         if not v then
             return
         end
-        values[field] = v
+        values[spec.key] = v
     end
     if not GetStore() then
         return
@@ -290,7 +293,8 @@ local function HandleRecord(parts)
     local rec = GetRecord(name, mk, false)
     local merged = rec or NewRecord()
     local changed = false
-    for _, field in ipairs(FIELDS) do
+    for _, spec in ipairs(FIELD_SLOTS) do
+        local field = spec.key
         if values[field] > (merged[field] or 0) then
             merged[field] = values[field]
             changed = true
@@ -299,7 +303,8 @@ local function HandleRecord(parts)
     local dirtyKey = name .. "\001" .. mk
     if dirty[dirtyKey] then
         local covered = true
-        for _, field in ipairs(FIELDS) do
+        for _, spec in ipairs(FIELD_SLOTS) do
+            local field = spec.key
             if values[field] < (merged[field] or 0) then
                 covered = false
                 break
@@ -392,14 +397,6 @@ local function HandleReq(parts, _, _, sender)
     end
 end
 
--- Nach dem Nachholen: Rang-Bonus prüfen (braucht den abgeglichenen Stand)
-local function FinishSync()
-    syncDone = true
-    if TryBonus then
-        TryBonus()
-    end
-end
-
 local function BeginCatchup()
     local store = GetStore()
     local started = Now()
@@ -422,21 +419,17 @@ local function BeginCatchup()
             end
             return a.sender < b.sender
         end)
-        local expected = 0
         for i = 1, math.min(MAX_REQ_SENDERS, #list) do
             ns.Sync:Enqueue("SBREQ|" .. since, "WHISPER", list[i].sender)
-            expected = expected + math.min(list[i].count, MAX_REQ_RECORDS)
         end
         if answered and store then
             store.lastSync = started
         end
-        ns.Sync:After(10 + math.min(90, expected * 0.4), FinishSync)
     end)
 end
 
 local function StartSync()
     if not ns.Sync then
-        syncDone = true
         return
     end
     ns.Sync:RegisterHandler("SB", HandleRecord)
@@ -1054,56 +1047,6 @@ local function OnPvpMatchComplete(winner)
     end
 end
 
--- Rang-Bonus: einmal pro Monat und Main, beim ersten Login im Monat
-local bonusPending = true
-
-function TryBonus()
-    if not bonusPending or not syncDone then
-        return
-    end
-    local me = OwnChar()
-    local store = GetStore()
-    if not me or not store or type(ns.GetMemberItems) ~= "function" then
-        return
-    end
-    local item
-    for _, candidate in ipairs(ns:GetMemberItems() or {}) do
-        if candidate.main == me then
-            item = candidate
-            break
-        end
-        for _, name in ipairs(candidate.otherTwinks or {}) do
-            if name == me then
-                item = candidate
-                break
-            end
-        end
-        if item then
-            break
-        end
-    end
-    if not item then
-        return
-    end
-    bonusPending = false
-    if not SB.RULES.bonusRanks[item.rank or ""] then
-        return
-    end
-    local year, month = CurrentYearMonth()
-    local mk = MonthKey(year, month)
-    local chars = { item.main }
-    for _, name in ipairs(item.otherTwinks or {}) do
-        chars[#chars + 1] = name
-    end
-    for _, name in ipairs(chars) do
-        local rec = store.chars[name] and store.chars[name][mk]
-        if type(rec) == "table" and (rec.bonus or 0) > 0 then
-            return
-        end
-    end
-    AddPoints(me, "bonus", SB.RULES.points.bonus)
-end
-
 local eventFrame
 
 local function StartEvents()
@@ -1150,7 +1093,6 @@ local function StartEvents()
 
     ns:RegisterRosterListener(function()
         PurgeNonMembers()
-        TryBonus()
     end)
 end
 
@@ -1385,7 +1327,7 @@ local currentRootWidth = 854
 local state = { sub = "guild" }
 
 local SUB_DESCRIPTIONS = {
-    guild = "Punkte für gemeinsame Aktivitäten: Bosse (Dungeons, Raids), Elites, Rares, Quests, Schlachtfelder und Rang-Bonus, je Charakter.",
+    guild = "Punkte für gemeinsame Aktivitäten: Bosse (Dungeons, Raids), Elites, Rares, Quests und Schlachtfelder, je Charakter.",
     raid = "Boss-Kills in Schlachtzügen mit mindestens 80 % Gildenmitgliedern, je Charakter.",
     chest = "Geplünderte Schatztruhen in der offenen Welt und in Dungeons, je Charakter.",
 }
@@ -1925,12 +1867,10 @@ end)
 SB.Debug = {
     state = state,
     InfoText = function() return SB.Info.GetText(state.sub) end,
-    TryBonus = TryBonus,
     HandleRecord = HandleRecord,
     HandleHello = HandleHello,
     HandleHave = HandleHave,
     BeginCatchup = BeginCatchup,
-    FinishSync = FinishSync,
     RecordsSince = RecordsSince,
     HandleReq = HandleReq,
     SerializeRecord = SerializeRecord,

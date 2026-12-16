@@ -56,12 +56,6 @@ local function BuildBlocks(sub)
         return blocks
     end
 
-    local ranks = {}
-    for _, name in ipairs({ "Gildenmeister", "Offizier", "Raid-Lead", "Gildenbanker" }) do
-        if R.bonusRanks[name] then
-            ranks[#ranks + 1] = name
-        end
-    end
     local group = string.format("mind. %d Gildenmitglieder in der Gruppe", R.openWorldMinGuild)
 
     Head("Gildenscore")
@@ -80,7 +74,6 @@ local function BuildBlocks(sub)
             { "Quest (offene Welt)", FormatPoints(P.quest) .. " × Level/" .. R.maxLevel, group .. "; Quest und alle Mitspieler im Levelbereich" },
             { "Schlachtfeld gewonnen", FormatPoints(P.pvpWin), string.format("mind. %s Gildenmitglieder in Gruppe/Schlachtzug", Pct(R.pvpShare)) },
             { "Schlachtfeld verloren", FormatPoints(P.pvpLoss), string.format("mind. %s Gildenmitglieder in Gruppe/Schlachtzug", Pct(R.pvpShare)) },
-            { "Rang-Bonus", FormatPoints(P.bonus), "pro Main und Monat für " .. table.concat(ranks, ", ") .. " (Rang des Mains); geht an den Charakter, der im Monat zuerst einloggt" },
         },
     }
 
