@@ -1,6 +1,6 @@
 local _, ns = ...
 
-local ROW_HEIGHT = 28
+local ROW_HEIGHT = 32
 local FEEDBACK_DURATION = 3.5
 local MAX_LEVEL = 60
 local RANGE_LEVELS = 4
@@ -378,7 +378,7 @@ local function ApplyRowLayout(row, layout)
 
     row.raidBtn:ClearAllPoints()
     row.raidBtn:SetPoint("LEFT", row, "LEFT", layout.raidX, 0)
-    row.raidBtn:SetSize(layout.raidW, 24)
+    row.raidBtn:SetSize(layout.raidW, 30)
 
     row.countText:ClearAllPoints()
     row.countText:SetPoint("LEFT", row, "LEFT", layout.countX, 0)
@@ -421,6 +421,22 @@ local function GetOrCreateRow(index)
     row.sepLine:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
     row.sepLine:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
 
+    row.raidTopLine = row:CreateTexture(nil, "BORDER")
+    row.raidTopLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+    row.raidTopLine:SetVertexColor(0.66, 0.70, 0.58, 0.45)
+    row.raidTopLine:SetHeight(ns:PixelSize(row.raidTopLine))
+    row.raidTopLine:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+    row.raidTopLine:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, 0)
+    row.raidTopLine:Hide()
+
+    row.raidAccent = row:CreateTexture(nil, "BORDER")
+    row.raidAccent:SetTexture("Interface\\Buttons\\WHITE8x8")
+    row.raidAccent:SetVertexColor(0.66, 0.70, 0.58, 0.90)
+    row.raidAccent:SetWidth(3)
+    row.raidAccent:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+    row.raidAccent:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+    row.raidAccent:Hide()
+
     local highlight = row:CreateTexture(nil, "HIGHLIGHT")
     highlight:SetTexture("Interface\\Buttons\\WHITE8x8")
     highlight:SetVertexColor(0.66, 0.70, 0.58, 0.12)
@@ -462,17 +478,17 @@ local function GetOrCreateRow(index)
 
     -- Raid-Symbol: Klick klappt darunter die Raid-Fortschrittszeile auf, Rechtsklick öffnet Details
     row.raidBtn = CreateFrame("Button", nil, row)
-    row.raidBtn:SetSize(60, 24)
+    row.raidBtn:SetSize(60, 30)
     row.raidBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
     row.raidIcon = row.raidBtn:CreateTexture(nil, "ARTWORK")
-    row.raidIcon:SetSize(22, 22)
+    row.raidIcon:SetSize(28, 28)
     row.raidIcon:SetPoint("LEFT", row.raidBtn, "LEFT", 2, 0)
     row.raidIcon:SetTexCoord(0, 1, 0, 1)
     row.raidIcon:Hide()
 
     row.raidMarker = row.raidBtn:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    row.raidMarker:SetPoint("LEFT", row.raidBtn, "LEFT", 27, 0)
+    row.raidMarker:SetPoint("LEFT", row.raidBtn, "LEFT", 32, 0)
     row.raidMarker:SetTextColor(0.66, 0.70, 0.58)
     row.raidMarker:SetText("[+]")
 
@@ -1156,24 +1172,24 @@ local function EnsureRaidDrawer()
 
     local topLine = raidDrawer:CreateTexture(nil, "BORDER")
     topLine:SetTexture("Interface\\Buttons\\WHITE8x8")
-    topLine:SetVertexColor(0.29, 0.33, 0.31, 0.80)
+    topLine:SetVertexColor(0.29, 0.33, 0.31, 0.35)
     topLine:SetHeight(ns:PixelSize(topLine))
-    topLine:SetPoint("TOPLEFT", raidDrawer, "TOPLEFT", 0, 0)
+    topLine:SetPoint("TOPLEFT", raidDrawer, "TOPLEFT", 3, 0)
     topLine:SetPoint("TOPRIGHT", raidDrawer, "TOPRIGHT", 0, 0)
 
     local bottomLine = raidDrawer:CreateTexture(nil, "BORDER")
     bottomLine:SetTexture("Interface\\Buttons\\WHITE8x8")
-    bottomLine:SetVertexColor(0.29, 0.33, 0.31, 0.80)
+    bottomLine:SetVertexColor(0.66, 0.70, 0.58, 0.45)
     bottomLine:SetHeight(ns:PixelSize(bottomLine))
     bottomLine:SetPoint("BOTTOMLEFT", raidDrawer, "BOTTOMLEFT", 0, 0)
     bottomLine:SetPoint("BOTTOMRIGHT", raidDrawer, "BOTTOMRIGHT", 0, 0)
 
     local accent = raidDrawer:CreateTexture(nil, "BORDER")
     accent:SetTexture("Interface\\Buttons\\WHITE8x8")
-    accent:SetVertexColor(0.66, 0.70, 0.58, 0.75)
-    accent:SetWidth(2)
-    accent:SetPoint("TOPLEFT", raidDrawer, "TOPLEFT", 12, -3)
-    accent:SetPoint("BOTTOMLEFT", raidDrawer, "BOTTOMLEFT", 12, 3)
+    accent:SetVertexColor(0.66, 0.70, 0.58, 0.90)
+    accent:SetWidth(3)
+    accent:SetPoint("TOPLEFT", raidDrawer, "TOPLEFT", 0, 0)
+    accent:SetPoint("BOTTOMLEFT", raidDrawer, "BOTTOMLEFT", 0, 0)
 
     raidDrawer:Hide()
     return raidDrawer
@@ -1439,6 +1455,9 @@ RefreshList = function(resetScroll)
 
         if d.sub then
             row.bg:SetVertexColor(0.66, 0.70, 0.58, 0.09)
+            row.sepLine:Show()
+            row.raidAccent:Hide()
+            row.raidTopLine:Hide()
             row.onlineDot:Hide()
             row.mainText:SetText("")
             row.mainText:SetAlpha(1)
@@ -1454,6 +1473,9 @@ RefreshList = function(resetScroll)
             SetTwinkCells(row, d.twink)
         else
             row.bg:SetVertexColor(0.46, 0.53, 0.47, 0.00)
+            row.sepLine:Show()
+            row.raidAccent:Hide()
+            row.raidTopLine:Hide()
 
             local mainOnline = item.mainOnline == true
             row.onlineDot:Show()
@@ -1496,6 +1518,10 @@ RefreshList = function(resetScroll)
                 row.raidMarker:SetTextColor(raidOpen and 0.90 or 0.66, raidOpen and 0.84 or 0.70, raidOpen and 0.60 or 0.58)
                 row.raidBtn:Show()
                 if raidOpen then
+                    row.bg:SetVertexColor(0.22, 0.27, 0.24, 0.92)
+                    row.sepLine:Hide()
+                    row.raidAccent:Show()
+                    row.raidTopLine:Show()
                     y = y + LayoutRaidDrawer(item, raidChars, playerRaids, y, layout.availWidth)
                     drawerShown = true
                 end
@@ -1557,6 +1583,9 @@ RefreshList = function(resetScroll)
         rowPool[i].sub = nil
         rowPool[i].addonChars = nil
         rowPool[i].addonHit:Hide()
+        rowPool[i].sepLine:Show()
+        rowPool[i].raidAccent:Hide()
+        rowPool[i].raidTopLine:Hide()
         ClearRaidCells(rowPool[i])
         rowPool[i]:Hide()
     end
