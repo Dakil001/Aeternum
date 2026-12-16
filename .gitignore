@@ -12,3 +12,7 @@ Desktop.ini
 # Build / Packager artifacts
 *.zip
 .release/
+
+# Raw icon sources & conversion tools
+raw_icons/
+raid_*.jpg

@@ -8,3 +8,4 @@ ignore:
   - .pkgmeta
   - README.md
   - docs
+  - raw_icons

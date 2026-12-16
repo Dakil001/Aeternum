@@ -184,8 +184,10 @@ local function BuildModel()
             end
 
             raidModel[#raidModel + 1] = {
+                id = tonumber(raid.id),
                 name = tostring(raid.name or "?"),
                 size = tonumber(raid.size),
+                instance = instanceOk and instance or nil,
                 icon = instance and instanceOk and RAID_ICONS[instance] or DEFAULT_RAID_ICON,
                 bosses = bosses,
             }
@@ -248,7 +250,10 @@ function RP:GetPlayerRaids(charNames)
         end
         if done > 0 then
             list[#list + 1] = {
+                id = raid.id,
                 name = raid.name,
+                size = raid.size,
+                instance = raid.instance,
                 icon = raid.icon,
                 done = done,
                 total = #raid.bosses,

@@ -298,11 +298,55 @@ local RAID_CARD_MAX_W = 260
 local RAID_CARD_GAP_X = 8
 local RAID_CARD_GAP_Y = 6
 
+local RAID_ICON_TEX_PREFIX = "Interface\\AddOns\\Aeternum\\Media\\raid_"
+local SHIELD_RAIDS = {
+    { bit = 1, id = 62035, instance = "The Barrow Deeps", name = "Tiefengrabhügel" },
+    { bit = 2, id = 62034, instance = "Hyjal Summit", name = "Hyjalgipfel" },
+    { bit = 3, id = 684, instance = "Onyxia's Lair", name = "Onyxias Hort" },
+}
+
+local function MatchShieldRaid(info, spec)
+    if type(info) ~= "table" then
+        return false
+    end
+    if spec.id and info.id == spec.id then
+        return true
+    end
+    if spec.instance and info.instance == spec.instance then
+        return true
+    end
+    return info.name == spec.name
+end
+
+local function EvaluatePlayerRaids(playerRaids)
+    local bits = { 0, 0, 0 }
+    local matchedByBit = {}
+    local extra = {}
+    for _, info in ipairs(playerRaids or {}) do
+        local matched = false
+        for _, spec in ipairs(SHIELD_RAIDS) do
+            if MatchShieldRaid(info, spec) then
+                bits[spec.bit] = 1
+                matchedByBit[spec.bit] = info
+                matched = true
+                break
+            end
+        end
+        if not matched then
+            extra[#extra + 1] = info
+        end
+    end
+    return bits[1], bits[2], bits[3], matchedByBit, extra
+end
+
 local function ClearRaidCells(row)
     row.raidChars = nil
     row.raidName = nil
     row.raidList = nil
     row.raidItemId = nil
+    if row.raidIcon then
+        row.raidIcon:Hide()
+    end
     if row.raidBtn then
         row.raidBtn:Hide()
     end
@@ -334,7 +378,7 @@ local function ApplyRowLayout(row, layout)
 
     row.raidBtn:ClearAllPoints()
     row.raidBtn:SetPoint("LEFT", row, "LEFT", layout.raidX, 0)
-    row.raidBtn:SetSize(layout.raidW, 20)
+    row.raidBtn:SetSize(layout.raidW, 24)
 
     row.countText:ClearAllPoints()
     row.countText:SetPoint("LEFT", row, "LEFT", layout.countX, 0)
@@ -418,17 +462,17 @@ local function GetOrCreateRow(index)
 
     -- Raid-Symbol: Klick klappt darunter die Raid-Fortschrittszeile auf, Rechtsklick öffnet Details
     row.raidBtn = CreateFrame("Button", nil, row)
-    row.raidBtn:SetSize(60, 20)
+    row.raidBtn:SetSize(60, 24)
     row.raidBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
     row.raidIcon = row.raidBtn:CreateTexture(nil, "ARTWORK")
-    row.raidIcon:SetSize(16, 16)
+    row.raidIcon:SetSize(22, 22)
     row.raidIcon:SetPoint("LEFT", row.raidBtn, "LEFT", 2, 0)
-    row.raidIcon:SetTexture("Interface\\Icons\\Ability_DualWield")
-    row.raidIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    row.raidIcon:SetTexCoord(0, 1, 0, 1)
+    row.raidIcon:Hide()
 
     row.raidMarker = row.raidBtn:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    row.raidMarker:SetPoint("LEFT", row.raidIcon, "RIGHT", 4, 0)
+    row.raidMarker:SetPoint("LEFT", row.raidBtn, "LEFT", 27, 0)
     row.raidMarker:SetTextColor(0.66, 0.70, 0.58)
     row.raidMarker:SetText("[+]")
 
@@ -442,10 +486,24 @@ local function GetOrCreateRow(index)
         if not GameTooltip then
             return
         end
+        local _, _, _, matchedByBit, extra = EvaluatePlayerRaids(row.raidList)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:ClearLines()
         GameTooltip:AddLine("Raid-Fortschritt", 0.90, 0.84, 0.60)
-        for _, info in ipairs(row.raidList or {}) do
+        for _, spec in ipairs(SHIELD_RAIDS) do
+            local info = matchedByBit[spec.bit]
+            if info then
+                local done, total = info.done or 0, info.total or 0
+                local cr, cg, cb = 0.87, 0.89, 0.83
+                if total > 0 and done == total then
+                    cr, cg, cb = 0.40, 0.90, 0.40
+                end
+                GameTooltip:AddDoubleLine(info.name, string.format("%d / %d", done, total), 0.87, 0.89, 0.83, cr, cg, cb)
+            else
+                GameTooltip:AddDoubleLine(spec.name, "–", 0.50, 0.54, 0.47, 0.50, 0.54, 0.47)
+            end
+        end
+        for _, info in ipairs(extra) do
             local done, total = info.done or 0, info.total or 0
             local cr, cg, cb = 0.87, 0.89, 0.83
             if total > 0 and done == total then
@@ -1425,6 +1483,14 @@ RefreshList = function(resetScroll)
                 row.raidName = item.main
                 row.raidList = playerRaids
                 row.raidItemId = item.id
+                local r1, r2, r3 = EvaluatePlayerRaids(playerRaids)
+                if r1 == 0 and r2 == 0 and r3 == 0 then
+                    row.raidIcon:Hide()
+                else
+                    local key = string.format("%d%d%d", r1, r2, r3)
+                    row.raidIcon:SetTexture(RAID_ICON_TEX_PREFIX .. key .. ".tga")
+                    row.raidIcon:Show()
+                end
                 local raidOpen = (expandedRaidId ~= nil and item.id == expandedRaidId)
                 row.raidMarker:SetText(raidOpen and "[-]" or "[+]")
                 row.raidMarker:SetTextColor(raidOpen and 0.90 or 0.66, raidOpen and 0.84 or 0.70, raidOpen and 0.60 or 0.58)
