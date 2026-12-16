@@ -6,6 +6,21 @@ local sliderRef
 local labelRef
 local initializing = false
 
+if type(StaticPopupDialogs) == "table" then
+    StaticPopupDialogs["AETERNUM_CONFIRM_RESET_SETTINGS"] = {
+        text = "Alle Aeternum-Einstellungen (Filter, Fensterbreite und -position, Transparenz, Minimap-Button) auf Standard zurücksetzen? Gespeicherte Daten bleiben erhalten.",
+        button1 = "Ja",
+        button2 = "Nein",
+        OnAccept = function()
+            ns:ResetUISettings()
+        end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        preferredIndex = 3,
+    }
+end
+
 local function SyncSlider()
     if not sliderRef or not labelRef then
         return
@@ -63,8 +78,32 @@ local function Build(parent)
         end
     end)
 
+    local resetTitle = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    resetTitle:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -172)
+    resetTitle:SetTextColor(0.87, 0.89, 0.83)
+    resetTitle:SetText("Alle Einstellungen zurücksetzen")
+
+    local resetHint = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    resetHint:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -194)
+    resetHint:SetTextColor(0.75, 0.78, 0.70)
+    resetHint:SetText("Setzt Filter, Fensterbreite/-höhe, Position, Transparenz und Minimap-Button auf Standard.")
+
+    local resetButton = CreateFrame("Button", "AeternumResetSettingsButton", parent, "UIPanelButtonTemplate")
+    resetButton:SetSize(200, 24)
+    resetButton:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -222)
+    resetButton:SetText("Auf Standard zurücksetzen")
+    resetButton:SetScript("OnClick", function()
+        if type(StaticPopup_Show) == "function" then
+            StaticPopup_Show("AETERNUM_CONFIRM_RESET_SETTINGS")
+        end
+    end)
+
     SyncSlider()
 end
+
+ns:RegisterUIReset(function()
+    SyncSlider()
+end)
 
 local function OnShow()
     SyncSlider()

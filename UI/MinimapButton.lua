@@ -80,7 +80,7 @@ function ns.UI:InitMinimapButton()
     minimapButton:SetFrameStrata("MEDIUM")
     minimapButton:SetFrameLevel(8)
     minimapButton:EnableMouse(true)
-    minimapButton:RegisterForClicks("LeftButtonUp")
+    minimapButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     minimapButton:RegisterForDrag("LeftButton")
 
     local background = minimapButton:CreateTexture(nil, "BACKGROUND")
@@ -115,6 +115,8 @@ function ns.UI:InitMinimapButton()
         end
         if button == "LeftButton" and type(ns.UI.ToggleMainFrame) == "function" then
             ns.UI:ToggleMainFrame()
+        elseif button == "RightButton" and type(ns.UI.OpenSettings) == "function" then
+            ns.UI:OpenSettings()
         end
     end)
 
@@ -161,6 +163,7 @@ function ns.UI:InitMinimapButton()
         GameTooltip:ClearLines()
         GameTooltip:AddLine("Aeternum", 0.72, 0.77, 0.63)
         GameTooltip:AddLine("Linksklick: Fenster öffnen/schließen", 1, 1, 1)
+        GameTooltip:AddLine("Rechtsklick: Einstellungen öffnen", 1, 1, 1)
         GameTooltip:AddLine("Ziehen: Position am Minimap-Rand ändern", 0.80, 0.80, 0.80)
         GameTooltip:Show()
     end)

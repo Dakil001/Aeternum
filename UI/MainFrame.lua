@@ -3,7 +3,7 @@ local _, ns = ...
 ns.UI = ns.UI or {}
 
 local FRAME_NAME = "AeternumMainFrame"
-local FRAME_WIDTH = 920
+local FRAME_WIDTH = 840
 local FRAME_HEIGHT = 540
 local MIN_FRAME_WIDTH = 780
 local MIN_FRAME_HEIGHT = 420
@@ -827,6 +827,39 @@ function ns.UI:ToggleMainFrame()
     else
         mainFrame:Show()
     end
+end
+
+-- Einheitliche Breite der Suchfelder (Mitglieder/Handwerker): breitester Beispieltext
+function ns.UI:GetSearchBoxWidth(parent)
+    local widest = 0
+    for _, text in ipairs({ "Name, Discord, Rolle...", "Name, Beruf, Spez..." }) do
+        local fs = parent:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+        fs:SetText(text)
+        local w = tonumber(fs:GetStringWidth())
+        if w and w > widest then
+            widest = w
+        end
+        fs:Hide()
+    end
+    return math.max(130, math.ceil(widest) + 22)
+end
+
+ns:RegisterUIReset(function()
+    ns.UI:ApplyOpacity()
+    ns.UI:ResetPosition()
+end)
+
+function ns.UI:OpenSettings()
+    if not mainFrame then
+        self:InitMainFrame()
+    end
+    if not mainFrame then
+        return
+    end
+    if not mainFrame:IsShown() then
+        mainFrame:Show()
+    end
+    self:SelectTab("settings")
 end
 
 function ns.UI:ResetPosition()

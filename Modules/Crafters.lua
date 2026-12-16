@@ -929,7 +929,8 @@ local function Build(parent)
     local controlsY = -8
 
     local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, controlsY - 5)
+    -- zweite Zeile: Suchfeld links, "x von y angezeigt" rechts; erste Zeile nur Filter
+    searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, controlsY - 35)
     searchLabel:SetText("Suche:")
     searchLabel:SetTextColor(0.87, 0.89, 0.83)
 
@@ -942,6 +943,8 @@ local function Build(parent)
     local placeholder = searchBox:CreateFontString(nil, "ARTWORK", "GameFontDisable")
     placeholder:SetPoint("LEFT", searchBox, "LEFT", 4, 0)
     placeholder:SetText("Name, Beruf, Spez...")
+    -- Suchfeld so breit, dass der Beispieltext nicht darüber hinausgeht
+    searchBox:SetWidth(ns.UI:GetSearchBoxWidth(parent))
 
     searchBox:SetScript("OnEditFocusGained", function()
         placeholder:Hide()
@@ -973,7 +976,7 @@ local function Build(parent)
 
     local onlineCheck = CreateFrame("CheckButton", "AeternumCraftersOnlineOnlyCheck", parent, "UICheckButtonTemplate")
     onlineCheck:SetSize(24, 24)
-    onlineCheck:SetPoint("LEFT", searchBox, "RIGHT", 8, 0)
+    onlineCheck:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, controlsY - 1)
     onlineCheck:SetChecked(onlineOnly)
 
     local onlineLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -1043,13 +1046,13 @@ local function Build(parent)
     classDropdown:SetPoint("LEFT", professionDropdown, "RIGHT", 8, 0)
 
     statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 30)
+    statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 37)
     statusText:SetJustifyH("RIGHT")
     statusText:SetTextColor(0.75, 0.78, 0.70)
 
     local listTemplate = BackdropTemplateMixin and "BackdropTemplate" or nil
     local listPanel = CreateFrame("Frame", nil, parent, listTemplate)
-    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, controlsY - 46)
+    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, controlsY - 58)
     listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
 
     if type(listPanel.SetBackdrop) == "function" then
@@ -1215,6 +1218,19 @@ local function Build(parent)
             end
         end)
     end
+
+    ns:RegisterUIReset(function()
+        onlineOnly, maxSkillOnly = false, true
+        onlineCheck:SetChecked(false)
+        maxCheck:SetChecked(true)
+        selectedProfession = "all"
+        professionDropdown:SetValue(nil)
+        classFilter = nil
+        classDropdown:SetValue(nil)
+        sortKey, sortAsc = nil, true
+        SanitizeSortKey()
+        RefreshList(true)
+    end)
 
     RefreshList(true)
 end

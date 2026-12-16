@@ -591,6 +591,12 @@ local function Build(parent)
     statusRightText:SetJustifyH("RIGHT")
     statusRightText:SetTextColor(0.75, 0.78, 0.70)
 
+    ns:RegisterUIReset(function()
+        selectedSize = "all"
+        UpdateSizeButtonStyles()
+        RefreshList(true)
+    end)
+
     RefreshList(true)
 end
 
