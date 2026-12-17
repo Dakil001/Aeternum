@@ -16,7 +16,7 @@ Aeternum/
 ├── lua/              (Kern, Daten und Rezeptbuch)
 │   ├── Core.lua, Roster.lua, Sync.lua, Professions.lua, VersionCheck.lua
 │   ├── NPCs.lua, RaidProgress.lua, Chests.lua
-│   └── Recipes_<Beruf>.lua
+│   └── Recipes.lua, NPCEnchants.lua, BiS_Enchants.lua (Rezeptbuch-Sync: Modules/RecipeBook.lua)
 ├── Media/
 ├── UI/
 └── Modules/
