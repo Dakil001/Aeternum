@@ -251,6 +251,68 @@ function ns.UI:AttachSearchClearButton(editBox, onClear)
     return btn
 end
 
+-- Flacher Button zum Zurücksetzen aller aktiven Listenfilter
+function ns.UI:CreateResetFiltersButton(parent, onClick)
+    local WHITE = "Interface\\Buttons\\WHITE8x8"
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(94, 20)
+    btn:RegisterForClicks("LeftButtonUp")
+
+    local bg = btn:CreateTexture(nil, "BACKGROUND")
+    bg:SetTexture(WHITE)
+    bg:SetVertexColor(0.14, 0.17, 0.16, 1)
+    bg:SetAllPoints(btn)
+
+    local function Edge()
+        local t = btn:CreateTexture(nil, "BORDER")
+        t:SetTexture(WHITE)
+        t:SetVertexColor(0.29, 0.33, 0.31, 0.85)
+        return t
+    end
+    local et, eb, el, er = Edge(), Edge(), Edge(), Edge()
+    local px = ns:PixelSize(et)
+    ns:PixelSize(eb); ns:PixelSize(el); ns:PixelSize(er)
+    et:SetHeight(px); et:SetPoint("TOPLEFT"); et:SetPoint("TOPRIGHT")
+    eb:SetHeight(px); eb:SetPoint("BOTTOMLEFT"); eb:SetPoint("BOTTOMRIGHT")
+    el:SetWidth(px); el:SetPoint("TOPLEFT"); el:SetPoint("BOTTOMLEFT")
+    er:SetWidth(px); er:SetPoint("TOPRIGHT"); er:SetPoint("BOTTOMRIGHT")
+
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE)
+    hl:SetVertexColor(0.66, 0.70, 0.58, 0.22)
+    hl:SetAllPoints(btn)
+
+    local label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    label:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    label:SetText("Filter leeren")
+    label:SetTextColor(0.87, 0.89, 0.83)
+
+    function btn:SetActive(active)
+        self:SetAlpha(active and 1 or 0.45)
+    end
+    btn:SetActive(false)
+
+    btn:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine("Alle gesetzten Filter zurücksetzen", 1, 1, 1)
+            GameTooltip:Show()
+        end
+    end)
+    btn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    btn:SetScript("OnClick", function()
+        if type(onClick) == "function" then
+            onClick()
+        end
+    end)
+    return btn
+end
+
 -- Allgemeines Auswahlfeld: "Alle" (nil) oder eine Option. getOptions() liefert eine Liste
 -- { key = ..., label = ..., r = , g = , b = , icon = } (ohne "Alle"); allLabel steht bei "Alle"
 function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onChange, noAll)

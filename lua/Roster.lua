@@ -15,6 +15,13 @@ local ROLE_WORDS = {
     dps = "DD",
 }
 
+local PURE_DD_CLASSES = {
+    MAGE = true,
+    WARLOCK = true,
+    HUNTER = true,
+    ROGUE = true,
+}
+
 local rosterInitialized = false
 local snap = nil
 local dirty = true
@@ -320,6 +327,12 @@ function ns:GetGuildRoles()
         end
         if #found > 0 then
             roles[name] = table.concat(found, "/")
+        end
+    end
+
+    for _, name in ipairs(s.names) do
+        if PURE_DD_CLASSES[s.class[name]] then
+            roles[name] = "DD"
         end
     end
 

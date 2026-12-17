@@ -22,6 +22,8 @@ local layoutProfilePanel
 local hasMappedDiscord = false
 local feedbackText
 local feedbackRemaining = 0
+local resetFiltersBtn
+local GetBaseItems
 
 local headerFrame
 local headerCols = {}
@@ -193,22 +195,54 @@ local function RefreshOwnProfileUI(forceDiscord)
     end
 
     local mappedDiscord = nil
-    if ns.Sync and type(ns.Sync.GetDiscordMappingForChars) == "function" then
-        local checkChars, seenChars = {}, {}
-        for _, n in ipairs(twinks) do
-            if type(n) == "string" and n ~= "" and not seenChars[n] then
-                seenChars[n] = true
-                checkChars[#checkChars + 1] = n
+    local ownSet = {}
+    local checkChars, seenChars = {}, {}
+    local function AddOwnCandidate(name)
+        if type(name) ~= "string" or name == "" or name == "-" then
+            return
+        end
+        if not seenChars[name] then
+            seenChars[name] = true
+            checkChars[#checkChars + 1] = name
+        end
+        ownSet[name] = true
+        if type(ns.ResolveGuildMemberName) == "function" then
+            local resolved = ns:ResolveGuildMemberName(name)
+            if type(resolved) == "string" and resolved ~= "" then
+                ownSet[resolved] = true
+                if not seenChars[resolved] then
+                    seenChars[resolved] = true
+                    checkChars[#checkChars + 1] = resolved
+                end
             end
         end
-        if mainName ~= "" and mainName ~= "-" and not seenChars[mainName] then
-            seenChars[mainName] = true
-            checkChars[#checkChars + 1] = mainName
+    end
+
+    AddOwnCandidate(currentPlayer)
+    AddOwnCandidate(mainName)
+    for _, n in ipairs(twinks) do
+        AddOwnCandidate(n)
+    end
+
+    if type(GetBaseItems) == "function" then
+        for _, item in ipairs(GetBaseItems() or {}) do
+            local isOwnItem = ownSet[item.main] == true
+            if not isOwnItem then
+                for _, tName in ipairs(item.twinks or {}) do
+                    if ownSet[tName] then
+                        isOwnItem = true
+                        break
+                    end
+                end
+            end
+            if isOwnItem and item.discordFromMap and type(item.discord) == "string" and item.discord ~= "" then
+                mappedDiscord = item.discord
+                break
+            end
         end
-        if currentPlayer ~= "" and not seenChars[currentPlayer] then
-            seenChars[currentPlayer] = true
-            checkChars[#checkChars + 1] = currentPlayer
-        end
+    end
+
+    if not mappedDiscord and ns.Sync and type(ns.Sync.GetDiscordMappingForChars) == "function" then
         local found = ns.Sync:GetDiscordMappingForChars(checkChars)
         if type(found) == "string" and found ~= "" then
             mappedDiscord = found
@@ -1046,7 +1080,7 @@ local function BuildBaseItems()
     return items, onlinePlayers
 end
 
-local function GetBaseItems()
+GetBaseItems = function()
     ns:GetRoster()
     local key = (ns.rosterVersion or 0) .. ":" .. (ns.syncVersion or 0)
     if baseItems and baseKey == key then
@@ -1490,12 +1524,27 @@ local function LayoutRaidDrawer(item, raidChars, playerRaids, yOffset, availWidt
     return drawerH
 end
 
+local function HasActiveFilters()
+    return (searchQuery or "") ~= ""
+        or onlineOnly
+        or twinksOnly
+        or maxLevelOnly
+        or ownRangeOnly
+        or raidsOnly
+        or classFilter ~= nil
+        or rankFilter ~= nil
+        or roleFilter ~= nil
+end
+
 RefreshList = function(resetScroll)
     if not scrollFrame or not scrollChild then
         return
     end
 
     UpdateMembersHeaderStat()
+    if resetFiltersBtn then
+        resetFiltersBtn:SetActive(HasActiveFilters())
+    end
     local items, totalPlayers, dataKey = CollectFilteredProfiles()
     local count = #items
     local layout = ComputeLayout(currentAvailWidth)
@@ -2027,7 +2076,7 @@ local function Build(parent)
         self:ClearFocus()
     end)
 
-    ns.UI:AttachSearchClearButton(searchBox)
+    local searchClearBtn = ns.UI:AttachSearchClearButton(searchBox)
 
 
     local function AddCheck(globalName, text, filterKey, onClick)
@@ -2046,7 +2095,7 @@ local function Build(parent)
             onClick(value)
             RefreshList(true)
         end)
-        filterItems[#filterItems + 1] = { kind = "check", frame = check, label = label }
+        filterItems[#filterItems + 1] = { kind = "check", frame = check, label = label, filterKey = filterKey }
         return label
     end
 
@@ -2120,6 +2169,33 @@ local function Build(parent)
         RefreshList(true)
     end)
     filterItems[#filterItems + 1] = { kind = "dropdown", frame = roleDropdown }
+
+    local function ResetAllFilters()
+        searchQuery = ""
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+        searchPlaceholder:Show()
+        onlineOnly, twinksOnly, maxLevelOnly, ownRangeOnly, raidsOnly = false, false, false, false, false
+        for _, item in ipairs(filterItems) do
+            if item.kind == "check" then
+                item.frame:SetChecked(false)
+                if item.filterKey then
+                    ns:SetFilter("members", item.filterKey, false)
+                end
+            end
+        end
+        classFilter, rankFilter, roleFilter = nil, nil, nil
+        ns:SetFilterString("members", "class", nil)
+        ns:SetFilterString("members", "rank", nil)
+        ns:SetFilterString("members", "role", nil)
+        classDropdown:SetValue(nil)
+        rankDropdown:SetValue(nil)
+        roleDropdown:SetValue(nil)
+        RefreshList(true)
+    end
+
+    resetFiltersBtn = ns.UI:CreateResetFiltersButton(parent, ResetAllFilters)
+    resetFiltersBtn:SetPoint("LEFT", searchClearBtn, "RIGHT", 8, 0)
 
     statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 30)
@@ -2241,7 +2317,7 @@ local function Build(parent)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:ClearLines()
         GameTooltip:AddLine("Rolle", 0.72, 0.77, 0.63)
-        GameTooltip:AddLine("Die Rolle wird aus der Spielernotiz gelesen. Wer richtig zugeordnet werden möchte, trägt dort seine Rolle ein (Tank, Heiler, DD). Mehrere Rollen sind möglich, z. B. DD/Tank.", 1, 1, 1, true)
+        GameTooltip:AddLine("Die Rolle wird aus der Spielernotiz gelesen (Tank, Heiler, DD; auch mehrfach z. B. DD/Tank). Reine DD-Klassen (Magier, Hexenmeister, Jäger, Schurke) werden automatisch als DD angezeigt.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     roleInfoBtn:SetScript("OnLeave", function()

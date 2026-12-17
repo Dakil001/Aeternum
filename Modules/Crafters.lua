@@ -132,6 +132,7 @@ local searchQuery = ""
 local recipeFilter = nil
 local recipeChip
 local onlineCheckW, maxCheckW, searchBoxW
+local resetFiltersBtn
 local classFilter = nil
 local sortKey = nil
 local sortAsc = true
@@ -1127,6 +1128,15 @@ local function RefreshTabs(stats)
     LayoutTabs()
 end
 
+local function HasActiveCrafterFilters()
+    return (searchQuery or "") ~= ""
+        or onlineOnly
+        or maxSkillOnly
+        or classFilter ~= nil
+        or selectedProfession ~= nil
+        or recipeFilter ~= nil
+end
+
 local function RefreshList(resetScroll)
     if not scrollFrame or not scrollChild then
         return
@@ -1137,6 +1147,9 @@ local function RefreshList(resetScroll)
 
     local stats = ComputeProfessionStats()
     EnsureSelectedProfession(stats)
+    if resetFiltersBtn then
+        resetFiltersBtn:SetActive(HasActiveCrafterFilters())
+    end
     local layout = ComputeLayout(currentAvailWidth, selectedProfession == nil)
     local renderKey = table.concat({
         ns.rosterVersion or 0,
@@ -1163,7 +1176,7 @@ local function RefreshList(resetScroll)
     if recipeChip then
         if recipeFilter then
             recipeChip.label:SetText("Rezept: " .. recipeFilter.name .. " \195\151")
-            recipeChip:SetWidth(math.min(180, math.max(90, (recipeChip.label:GetStringWidth() or 80) + 20)))
+            recipeChip:SetWidth(math.min(150, math.max(90, (recipeChip.label:GetStringWidth() or 80) + 20)))
             recipeChip:Show()
         else
             recipeChip:Hide()
@@ -1489,6 +1502,34 @@ local function Build(parent)
     end)
     profDropdown:SetPoint("LEFT", classDropdown, "RIGHT", 6, 0)
 
+    local function ResetAllFilters()
+        searchQuery = ""
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+        placeholder:Show()
+        onlineOnly = false
+        onlineCheck:SetChecked(false)
+        ns:SetFilter("crafters", "online", false)
+        maxSkillOnly = false
+        maxCheck:SetChecked(false)
+        ns:SetFilter("crafters", "maxSkill", false)
+        selectedProfession = nil
+        ns:SetFilterString("crafters", "profession", "all")
+        if profDropdown and type(profDropdown.SetValue) == "function" then
+            profDropdown:SetValue(nil)
+        end
+        classFilter = nil
+        ns:SetFilterString("crafters", "class", nil)
+        classDropdown:SetValue(nil)
+        recipeFilter = nil
+        SanitizeSortKey()
+        lastRenderKey = nil
+        RefreshList(true)
+    end
+
+    resetFiltersBtn = ns.UI:CreateResetFiltersButton(parent, ResetAllFilters)
+    resetFiltersBtn:SetPoint("LEFT", searchClearBtn, "RIGHT", 8, 0)
+
     statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 37)
     statusText:SetJustifyH("RIGHT")
@@ -1496,7 +1537,7 @@ local function Build(parent)
 
     recipeChip = CreateFrame("Button", nil, parent)
     recipeChip:SetHeight(22)
-    recipeChip:SetPoint("LEFT", searchClearBtn, "RIGHT", 10, 0)
+    recipeChip:SetPoint("LEFT", resetFiltersBtn, "RIGHT", 8, 0)
     recipeChip:RegisterForClicks("LeftButtonUp")
     local chipBg = recipeChip:CreateTexture(nil, "BACKGROUND")
     chipBg:SetTexture("Interface\\Buttons\\WHITE8x8")

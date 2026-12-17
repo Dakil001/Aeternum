@@ -1188,6 +1188,12 @@ function ns.Sync:GetDiscordMapping(charName)
     if not found and clean ~= "" then
         found = discordByCharLower[ns:LowerUTF8(clean)]
     end
+    if not found and clean ~= "" and type(ns.ResolveGuildMemberName) == "function" then
+        local resolved = ns:ResolveGuildMemberName(clean)
+        if type(resolved) == "string" and resolved ~= "" then
+            found = discordByChar[resolved] or discordByCharLower[ns:LowerUTF8(resolved)]
+        end
+    end
     if found and found ~= "" then
         return found, GetLocalDiscordVersion()
     end
