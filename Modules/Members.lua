@@ -9,9 +9,17 @@ local rootFrame
 local classDropdown
 local profilePanel
 local discordBox
+local discordLabel
+local discordValueText
+local discordHintText
 local mainLabel
 local twinksLabel
+local rankLabel
+local saveBtn
 local setMainBtn
+local resetTwinksBtn
+local layoutProfilePanel
+local hasMappedDiscord = false
 local feedbackText
 local feedbackRemaining = 0
 
@@ -177,31 +185,106 @@ local function RefreshOwnProfileUI(forceDiscord)
         or (currentPlayer ~= "" and { currentPlayer } or {})
     local ownUpdatedAt = (type(own) == "table" and own.updatedAt) or 0
 
+    local otherTwinks = {}
+    for _, twinkName in ipairs(twinks) do
+        if twinkName ~= mainName then
+            table.insert(otherTwinks, twinkName)
+        end
+    end
+
+    local mappedDiscord = nil
+    if ns.Sync and type(ns.Sync.GetDiscordMappingForChars) == "function" then
+        local checkChars, seenChars = {}, {}
+        for _, n in ipairs(twinks) do
+            if type(n) == "string" and n ~= "" and not seenChars[n] then
+                seenChars[n] = true
+                checkChars[#checkChars + 1] = n
+            end
+        end
+        if mainName ~= "" and mainName ~= "-" and not seenChars[mainName] then
+            seenChars[mainName] = true
+            checkChars[#checkChars + 1] = mainName
+        end
+        if currentPlayer ~= "" and not seenChars[currentPlayer] then
+            seenChars[currentPlayer] = true
+            checkChars[#checkChars + 1] = currentPlayer
+        end
+        local found = ns.Sync:GetDiscordMappingForChars(checkChars)
+        if type(found) == "string" and found ~= "" then
+            mappedDiscord = found
+        end
+    end
+    hasMappedDiscord = mappedDiscord ~= nil
+
     if mainLabel then
         mainLabel:SetText("Main: |cffffd84d" .. mainName .. "|r")
     end
 
     if twinksLabel then
-        local otherTwinks = {}
-        for _, twinkName in ipairs(twinks) do
-            if twinkName ~= mainName then
-                table.insert(otherTwinks, twinkName)
-            end
-        end
         local twinksJoined = (#otherTwinks > 0) and table.concat(otherTwinks, ", ") or "-"
         twinksLabel:SetText("Twinks: |cffd8dde6" .. twinksJoined .. "|r")
     end
 
-    if setMainBtn then
-        local canPromote = (currentPlayer ~= "" and mainName ~= currentPlayer)
-        setMainBtn:SetEnabledState(canPromote)
+    if rankLabel then
+        local roster = ns:GetRoster()
+        local currentRank = (currentPlayer ~= "" and roster and roster.rank and roster.rank[currentPlayer]) or ""
+        if currentRank == "" then
+            currentRank = "-"
+        end
+        rankLabel:SetText("Gildenrang: |cffdfe2d4" .. currentRank .. "|r")
     end
 
-    if discordBox and (forceDiscord or (not isEditingDiscord and ownUpdatedAt ~= lastSyncedOwnUpdatedAt)) then
-        local discordValue = (type(own) == "table" and type(own.discord) == "string") and own.discord or ""
-        discordBox:SetText(discordValue)
-        lastSyncedOwnUpdatedAt = ownUpdatedAt
+    if hasMappedDiscord then
+        isEditingDiscord = false
+        if discordBox then
+            discordBox:ClearFocus()
+            discordBox:Hide()
+        end
+        if discordValueText then
+            discordValueText:SetText(EscapeWoWText(mappedDiscord))
+            discordValueText:Show()
+        end
+        if discordHintText then
+            discordHintText:SetText("Aus zentralem Mapping")
+        end
+    else
+        if discordValueText then
+            discordValueText:Hide()
+        end
+        if discordBox then
+            if forceDiscord or (not isEditingDiscord and ownUpdatedAt ~= lastSyncedOwnUpdatedAt) then
+                local discordValue = (type(own) == "table" and type(own.discord) == "string") and own.discord or ""
+                discordBox:SetText(discordValue)
+                lastSyncedOwnUpdatedAt = ownUpdatedAt
+            end
+            discordBox:Show()
+        end
+        if discordHintText then
+            discordHintText:SetText("Manuell (wird an Gilde gesendet)")
+        end
     end
+
+    local canSaveDiscord = not hasMappedDiscord
+    local canPromote = (currentPlayer ~= "" and mainName ~= currentPlayer)
+    local hasTwinks = (#otherTwinks > 0)
+
+    local btnY = -36
+    local function PlaceRightButton(btn, visible)
+        if not btn then
+            return
+        end
+        if visible then
+            btn:ClearAllPoints()
+            btn:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, btnY)
+            btn:Show()
+            btnY = btnY - 23
+        else
+            btn:Hide()
+        end
+    end
+    PlaceRightButton(saveBtn, canSaveDiscord)
+    PlaceRightButton(setMainBtn, canPromote)
+    PlaceRightButton(resetTwinksBtn, hasTwinks)
 end
 
 local function ComputeLayout(availWidth)
@@ -614,6 +697,9 @@ local function GetOrCreateRow(index)
             if self.sub.level then
                 GameTooltip:AddLine("Level " .. self.sub.level, 0.88, 0.88, 0.92)
             end
+            if self.sub.rank and self.sub.rank ~= "" then
+                GameTooltip:AddLine("Rang: " .. self.sub.rank, 0.88, 0.88, 0.92)
+            end
             if self.sub.role ~= "" then
                 GameTooltip:AddLine("Rolle: " .. self.sub.role, 0.88, 0.88, 0.92)
             end
@@ -642,6 +728,14 @@ local function GetOrCreateRow(index)
 
         if item.rank ~= "" then
             GameTooltip:AddLine("Rang: " .. item.rank, 0.88, 0.88, 0.92)
+        end
+        if item.onlineChar and item.onlineChar ~= item.main then
+            for _, t in ipairs(item.twinkList or {}) do
+                if t.name == item.onlineChar and type(t.rank) == "string" and t.rank ~= "" and t.rank ~= item.rank then
+                    GameTooltip:AddLine(string.format("Rang (%s): %s", item.onlineChar, t.rank), 0.78, 0.84, 0.78)
+                    break
+                end
+            end
         end
         if item.role ~= "" then
             GameTooltip:AddLine("Rolle: " .. item.role, 0.88, 0.88, 0.92)
@@ -899,6 +993,8 @@ local function BuildBaseItems()
                 name = name,
                 class = guildClasses[name],
                 level = guildLevels[name],
+                rank = guildRanks[name] or "",
+                rankIndex = (roster.rankIndex or {})[name],
                 role = twinkRole or "",
                 online = onlineMembers[name] == true,
                 fromNote = fromNote[name] == true,
@@ -1107,6 +1203,18 @@ local function CollectFilteredProfiles()
         return ns.RaidProgress ~= nil and ns.RaidProgress:HasProgress(chars)
     end
 
+    local function RankMatches(item)
+        if item.rank == rankFilter then
+            return true
+        end
+        for _, twink in ipairs(item.twinkList) do
+            if twink.rank == rankFilter then
+                return true
+            end
+        end
+        return false
+    end
+
     local levelFilter = maxLevelOnly or (ownRangeOnly and ownLevel ~= nil)
     for _, item in ipairs(items) do
         if (not onlineOnly or item.isOnline)
@@ -1114,7 +1222,7 @@ local function CollectFilteredProfiles()
             and (not raidsOnly or RaidMatches(item))
             and (not levelFilter or LevelMatches(item))
             and (not classFilter or ClassMatches(item))
-            and (not rankFilter or item.rank == rankFilter)
+            and (not rankFilter or RankMatches(item))
             and (not roleFilter or RoleMatches(item))
             and (needle == "" or item.searchText:find(needle, 1, true) ~= nil) then
             results[#results + 1] = item
@@ -1483,7 +1591,15 @@ RefreshList = function(resetScroll)
             row.addonChars = nil
             ClearRaidCells(row)
             row.levelText:SetText("")
-            row.rankText:SetText("")
+            if d.twink and type(d.twink.rank) == "string" and d.twink.rank ~= "" then
+                row.rankText:SetText(d.twink.rank)
+                row.rankText:SetTextColor(0.87, 0.89, 0.83)
+                row.rankText:SetAlpha(d.twink.online and 1 or 0.6)
+            else
+                row.rankText:SetText("-")
+                row.rankText:SetTextColor(0.55, 0.59, 0.50)
+                row.rankText:SetAlpha(1)
+            end
             row.roleText:SetText("")
             row.discordText:SetText("")
             row.countText:SetText("")
@@ -1547,6 +1663,7 @@ RefreshList = function(resetScroll)
             row.levelText:SetText(item.level and tostring(item.level) or "-")
             row.levelText:SetTextColor(0.87, 0.89, 0.83)
 
+            row.rankText:SetAlpha(1)
             if item.rank ~= "" then
                 row.rankText:SetText(item.rank)
                 row.rankText:SetTextColor(0.87, 0.89, 0.83)
@@ -1631,7 +1748,7 @@ RefreshList = function(resetScroll)
 end
 
 local function SaveDiscordChanges()
-    if not ns.Sync or type(ns.Sync.UpdateOwnProfile) ~= "function" then
+    if hasMappedDiscord or not ns.Sync or type(ns.Sync.UpdateOwnProfile) ~= "function" then
         return
     end
     local own = ns.Sync:GetOwnProfile()
@@ -1646,11 +1763,12 @@ local function PerformResetTwinks()
     if not ns.Sync then
         return
     end
-    local _, _, currentPlayer = ns.Sync:GetOwnProfile()
+    local own, _, currentPlayer = ns.Sync:GetOwnProfile()
     if currentPlayer == "" then
         return
     end
-    local discordVal = discordBox and discordBox:GetText() or ""
+    local discordVal = (not hasMappedDiscord and discordBox) and (discordBox:GetText() or "")
+        or (type(own) == "table" and own.discord or "")
     ns.Sync:UpdateOwnProfile(discordVal, currentPlayer, { currentPlayer })
     lastSyncedOwnUpdatedAt = nil
     RefreshOwnProfileUI(true)
@@ -1677,7 +1795,7 @@ local function Build(parent)
     profilePanel = CreateFrame("Frame", nil, parent, panelTemplate)
     profilePanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
     profilePanel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", 0, 0)
-    profilePanel:SetHeight(98)
+    profilePanel:SetHeight(108)
 
     if type(profilePanel.SetBackdrop) == "function" then
         profilePanel:SetBackdrop({
@@ -1693,19 +1811,49 @@ local function Build(parent)
         profilePanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
     end
 
-    local profileTitle = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    profileTitle:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 10, -10)
+    local profileTitle = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    profileTitle:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 12, -8)
     profileTitle:SetText("Mein Profil")
-    profileTitle:SetTextColor(0.72, 0.77, 0.63)
+    profileTitle:SetTextColor(0.87, 0.90, 0.78)
 
-    local discordLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    discordLabel:SetPoint("LEFT", profileTitle, "RIGHT", 16, 0)
+    feedbackText = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    feedbackText:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -12, -10)
+    feedbackText:SetJustifyH("RIGHT")
+    feedbackText:SetTextColor(0.35, 0.90, 0.35)
+    feedbackText:SetText("")
+
+    local profileLine = profilePanel:CreateTexture(nil, "ARTWORK")
+    profileLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+    profileLine:SetVertexColor(0.29, 0.33, 0.31, 0.70)
+    profileLine:SetHeight(ns:PixelSize(profileLine))
+    profileLine:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 10, -30)
+    profileLine:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, -30)
+
+    mainLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    mainLabel:SetJustifyH("LEFT")
+    mainLabel:SetWordWrap(false)
+
+    twinksLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    twinksLabel:SetJustifyH("LEFT")
+    twinksLabel:SetWordWrap(false)
+
+    rankLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    rankLabel:SetJustifyH("LEFT")
+    rankLabel:SetWordWrap(false)
+
+    discordLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    discordLabel:SetJustifyH("LEFT")
     discordLabel:SetText("Discord:")
-    discordLabel:SetTextColor(0.87, 0.89, 0.83)
+    discordLabel:SetTextColor(0.72, 0.77, 0.63)
+
+    discordValueText = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    discordValueText:SetJustifyH("LEFT")
+    discordValueText:SetWordWrap(false)
+    discordValueText:SetTextColor(0.62, 0.80, 1.0)
+    discordValueText:Hide()
 
     discordBox = CreateFrame("EditBox", "AeternumMembersDiscordBox", profilePanel, "InputBoxTemplate")
-    discordBox:SetSize(160, 22)
-    discordBox:SetPoint("LEFT", discordLabel, "RIGHT", 8, 0)
+    discordBox:SetSize(180, 22)
     discordBox:SetAutoFocus(false)
     discordBox:SetMaxLetters(32)
 
@@ -1726,8 +1874,12 @@ local function Build(parent)
         self:ClearFocus()
     end)
 
-    local saveBtn = CreateActionButton(profilePanel, 134, 22, "Speichern & Sync", true)
-    saveBtn:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, -7)
+    discordHintText = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    discordHintText:SetJustifyH("LEFT")
+    discordHintText:SetWordWrap(false)
+    discordHintText:SetTextColor(0.55, 0.59, 0.50)
+
+    saveBtn = CreateActionButton(profilePanel, 174, 20, "Discord speichern", true)
     saveBtn:SetScript("OnClick", function()
         if discordBox then
             discordBox:ClearFocus()
@@ -1735,13 +1887,7 @@ local function Build(parent)
         SaveDiscordChanges()
     end)
 
-    feedbackText = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    feedbackText:SetPoint("RIGHT", saveBtn, "LEFT", -8, 0)
-    feedbackText:SetTextColor(0.35, 0.90, 0.35)
-    feedbackText:SetText("")
-
-    setMainBtn = CreateActionButton(profilePanel, 174, 22, "Aktueller Char als Main", false)
-    setMainBtn:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, -37)
+    setMainBtn = CreateActionButton(profilePanel, 174, 20, "Aktueller Char als Main", false)
     setMainBtn:SetScript("OnClick", function()
         if not ns.Sync then
             return
@@ -1750,21 +1896,15 @@ local function Build(parent)
         if currentPlayer == "" then
             return
         end
-        local discordVal = discordBox and discordBox:GetText() or ""
+        local discordVal = (not hasMappedDiscord and discordBox) and (discordBox:GetText() or "")
+            or (type(own) == "table" and own.discord or "")
         ns.Sync:UpdateOwnProfile(discordVal, currentPlayer, own and own.twinks)
         lastSyncedOwnUpdatedAt = nil
         RefreshOwnProfileUI(true)
         ShowFeedback("Main aktualisiert")
     end)
 
-    mainLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    mainLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 10, -40)
-    mainLabel:SetPoint("RIGHT", setMainBtn, "LEFT", -10, 0)
-    mainLabel:SetJustifyH("LEFT")
-    mainLabel:SetWordWrap(false)
-
-    local resetTwinksBtn = CreateActionButton(profilePanel, 150, 22, "Twinks zurücksetzen", false)
-    resetTwinksBtn:SetPoint("TOPRIGHT", profilePanel, "TOPRIGHT", -10, -67)
+    resetTwinksBtn = CreateActionButton(profilePanel, 174, 20, "Twinks zurücksetzen", false)
     resetTwinksBtn:SetScript("OnClick", function()
         if not ns.Sync then
             return
@@ -1795,13 +1935,52 @@ local function Build(parent)
         end
     end)
 
-    twinksLabel = profilePanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    twinksLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 10, -70)
-    twinksLabel:SetPoint("RIGHT", resetTwinksBtn, "LEFT", -10, 0)
-    twinksLabel:SetJustifyH("LEFT")
-    twinksLabel:SetWordWrap(false)
+    local function LayoutProfilePanel()
+        if not profilePanel then
+            return
+        end
+        local w = tonumber(profilePanel:GetWidth()) or 0
+        if w < 200 then
+            w = 854
+        end
+        local btnAreaW = 186
+        local leftW = math.floor(math.max(200, (w - btnAreaW - 36) * 0.52))
+        local midX = 12 + leftW + 14
+        local midW = math.max(160, w - midX - btnAreaW - 10)
 
-    local controlsY = -106
+        mainLabel:ClearAllPoints()
+        mainLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 12, -38)
+        mainLabel:SetWidth(leftW)
+
+        twinksLabel:ClearAllPoints()
+        twinksLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 12, -58)
+        twinksLabel:SetWidth(leftW)
+
+        rankLabel:ClearAllPoints()
+        rankLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", 12, -78)
+        rankLabel:SetWidth(leftW)
+
+        discordLabel:ClearAllPoints()
+        discordLabel:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", midX, -38)
+        discordLabel:SetWidth(midW)
+
+        discordValueText:ClearAllPoints()
+        discordValueText:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", midX, -58)
+        discordValueText:SetWidth(midW)
+
+        discordBox:ClearAllPoints()
+        discordBox:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", midX + 4, -56)
+        discordBox:SetWidth(math.min(210, math.max(120, midW - 8)))
+
+        discordHintText:ClearAllPoints()
+        discordHintText:SetPoint("TOPLEFT", profilePanel, "TOPLEFT", midX, -82)
+        discordHintText:SetWidth(midW)
+    end
+    layoutProfilePanel = LayoutProfilePanel
+    LayoutProfilePanel()
+    profilePanel:SetScript("OnSizeChanged", LayoutProfilePanel)
+
+    local controlsY = -116
 
     -- Filterelemente in Reihenfolge; LayoutFilters bricht sie bei Platzmangel einzeln in die nächste Zeile um
     local filterItems = {}
@@ -1847,6 +2026,8 @@ local function Build(parent)
     searchBox:SetScript("OnEscapePressed", function(self)
         self:ClearFocus()
     end)
+
+    ns.UI:AttachSearchClearButton(searchBox)
 
 
     local function AddCheck(globalName, text, filterKey, onClick)
@@ -2165,6 +2346,7 @@ local function Build(parent)
         end
         UpdateMembersHeaderStat()
         if rootFrame and rootFrame:IsVisible() then
+            RefreshOwnProfileUI(false)
             RefreshList(false)
         end
     end)
@@ -2208,6 +2390,9 @@ local function OnShow()
     ns:RequestGuildRoster()
     if classDropdown and type(classDropdown.Refresh) == "function" then
         classDropdown:Refresh()
+    end
+    if layoutProfilePanel then
+        layoutProfilePanel()
     end
     RefreshOwnProfileUI(false)
     if layoutFilters then

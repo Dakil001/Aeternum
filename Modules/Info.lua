@@ -23,7 +23,27 @@ local scrollFrame
 local scrollChild
 local countText
 local emptyText
+local motdText
 local rowPool = {}
+
+local function RefreshMotd()
+    if not motdText then
+        return
+    end
+    local motd = type(GetGuildRosterMOTD) == "function" and GetGuildRosterMOTD() or ""
+    if type(motd) == "string" then
+        motd = motd:match("^%s*(.-)%s*$") or ""
+    else
+        motd = ""
+    end
+    if motd ~= "" then
+        motdText:SetText(motd)
+        motdText:SetTextColor(0.87, 0.89, 0.83)
+    else
+        motdText:SetText("Keine Gildennachricht des Tages hinterlegt.")
+        motdText:SetTextColor(0.55, 0.59, 0.50)
+    end
+end
 
 local contactsCache = nil
 local contactsVersion = -1
@@ -300,7 +320,7 @@ local function Build(parent)
 
     local listPanel = CreateFrame("Frame", nil, parent, panelTemplate)
     listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -214)
-    listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+    listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 92)
 
     if type(listPanel.SetBackdrop) == "function" then
         listPanel:SetBackdrop({
@@ -346,18 +366,65 @@ local function Build(parent)
     emptyText:SetText("Aktuell keine Ansprechpartner online.")
     emptyText:Hide()
 
+    local motdPanel = CreateFrame("Frame", nil, parent, panelTemplate)
+    motdPanel:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
+    motdPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+    motdPanel:SetHeight(84)
+
+    if type(motdPanel.SetBackdrop) == "function" then
+        motdPanel:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8x8",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        motdPanel:SetBackdropColor(0.11, 0.14, 0.13, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(motdPanel, 0.11, 0.14, 0.13)
+        motdPanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+    end
+
+    local motdHeading = motdPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    motdHeading:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 12, -10)
+    motdHeading:SetText("Gildennachricht des Tages")
+    motdHeading:SetTextColor(0.72, 0.77, 0.63)
+
+    local motdLine = motdPanel:CreateTexture(nil, "ARTWORK")
+    motdLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+    motdLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
+    motdLine:SetHeight(ns:PixelSize(motdLine))
+    motdLine:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 10, -28)
+    motdLine:SetPoint("TOPRIGHT", motdPanel, "TOPRIGHT", -10, -28)
+
+    motdText = motdPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    motdText:SetPoint("TOPLEFT", motdPanel, "TOPLEFT", 12, -34)
+    motdText:SetPoint("BOTTOMRIGHT", motdPanel, "BOTTOMRIGHT", -12, 8)
+    motdText:SetJustifyH("LEFT")
+    motdText:SetJustifyV("TOP")
+    motdText:SetWordWrap(true)
+
+    local motdFrame = CreateFrame("Frame")
+    pcall(motdFrame.RegisterEvent, motdFrame, "GUILD_MOTD")
+    motdFrame:SetScript("OnEvent", function()
+        RefreshMotd()
+    end)
+
     ns:RegisterRosterListener(function()
         if rootFrame and rootFrame:IsVisible() then
             RefreshContacts(false)
+            RefreshMotd()
         end
     end)
 
     RefreshContacts(true)
+    RefreshMotd()
 end
 
 local function OnShow()
     ns:RequestGuildRoster()
     RefreshContacts(false)
+    RefreshMotd()
 end
 
 ns:RegisterModule({

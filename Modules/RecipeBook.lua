@@ -1080,8 +1080,10 @@ local function Build(parent)
         self:ClearFocus()
     end)
 
+    local searchClearBtn = ns.UI:AttachSearchClearButton(searchBox)
+
     onlyMineBtn = MakeFlatButton(parent, "Nur meine", 90)
-    onlyMineBtn:SetPoint("LEFT", searchBox, "RIGHT", 10, 0)
+    onlyMineBtn:SetPoint("LEFT", searchClearBtn, "RIGHT", 10, 0)
     onlyMineBtn:SetScript("OnClick", function()
         if not RB:HasProfession(selectedCategory) then
             return

@@ -849,7 +849,9 @@ local function ResetModelView(model)
     if type(model.RefreshCamera) == "function" then
         model:RefreshCamera()
     end
-    model:SetCamDistanceScale(model.zoomScale)
+    if type(model.SetCamDistanceScale) == "function" then
+        model:SetCamDistanceScale(model.zoomScale)
+    end
     ApplyModelView(model)
 end
 
@@ -864,7 +866,9 @@ SetupModelControls = function(model, clip)
         if type(self.RefreshCamera) == "function" then
             self:RefreshCamera()
         end
-        self:SetCamDistanceScale(self.zoomScale)
+        if type(self.SetCamDistanceScale) == "function" then
+            self:SetCamDistanceScale(self.zoomScale)
+        end
         ApplyModelView(self)
     end)
 

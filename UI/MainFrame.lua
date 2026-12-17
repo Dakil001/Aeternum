@@ -182,6 +182,75 @@ function ns.UI:ApplySortLabel(fs, base, active, ascending)
     end
 end
 
+-- Eingabe-Löschen-Button hinter einem Suchfeld (bleibt immer sichtbar, abgeblendet wenn leer)
+function ns.UI:AttachSearchClearButton(editBox, onClear)
+    local parent = editBox:GetParent()
+    local WHITE = "Interface\\Buttons\\WHITE8x8"
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(20, 20)
+    btn:SetPoint("LEFT", editBox, "RIGHT", 4, 0)
+    btn:RegisterForClicks("LeftButtonUp")
+
+    local bg = btn:CreateTexture(nil, "BACKGROUND")
+    bg:SetTexture(WHITE)
+    bg:SetVertexColor(0.14, 0.17, 0.16, 1)
+    bg:SetAllPoints(btn)
+
+    local function Edge()
+        local t = btn:CreateTexture(nil, "BORDER")
+        t:SetTexture(WHITE)
+        t:SetVertexColor(0.29, 0.33, 0.31, 0.85)
+        return t
+    end
+    local et, eb, el, er = Edge(), Edge(), Edge(), Edge()
+    local px = ns:PixelSize(et)
+    ns:PixelSize(eb); ns:PixelSize(el); ns:PixelSize(er)
+    et:SetHeight(px); et:SetPoint("TOPLEFT"); et:SetPoint("TOPRIGHT")
+    eb:SetHeight(px); eb:SetPoint("BOTTOMLEFT"); eb:SetPoint("BOTTOMRIGHT")
+    el:SetWidth(px); el:SetPoint("TOPLEFT"); el:SetPoint("BOTTOMLEFT")
+    er:SetWidth(px); er:SetPoint("TOPRIGHT"); er:SetPoint("BOTTOMRIGHT")
+
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE)
+    hl:SetVertexColor(0.85, 0.30, 0.30, 0.40)
+    hl:SetAllPoints(btn)
+
+    local label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    label:SetText("\195\151")
+    label:SetTextColor(0.87, 0.89, 0.83)
+
+    local function UpdateAlpha()
+        local txt = editBox:GetText() or ""
+        btn:SetAlpha(txt ~= "" and 1 or 0.45)
+    end
+    editBox:HookScript("OnTextChanged", UpdateAlpha)
+    UpdateAlpha()
+
+    btn:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine("Suche leeren", 1, 1, 1)
+            GameTooltip:Show()
+        end
+    end)
+    btn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    btn:SetScript("OnClick", function()
+        editBox:SetText("")
+        editBox:ClearFocus()
+        if type(onClear) == "function" then
+            onClear()
+        end
+        UpdateAlpha()
+    end)
+    return btn
+end
+
 -- Allgemeines Auswahlfeld: "Alle" (nil) oder eine Option. getOptions() liefert eine Liste
 -- { key = ..., label = ..., r = , g = , b = , icon = } (ohne "Alle"); allLabel steht bei "Alle"
 function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onChange, noAll)

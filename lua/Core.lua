@@ -369,9 +369,32 @@ local function RegisterSlashCommands()
             if DEFAULT_CHAT_FRAME then
                 DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r Fensterposition, Fenstergröße und Minimap-Winkel zurückgesetzt.")
             end
+        elseif cmd == "syncdiscord" then
+            if ns.Sync and type(ns.Sync.ImportLocalDiscordData) == "function" then
+                ns.Sync:ImportLocalDiscordData(false)
+            end
+            if ns.Sync and type(ns.Sync.RequestDiscordSync) == "function" then
+                ns.Sync:RequestDiscordSync(true)
+            end
+            if DEFAULT_CHAT_FRAME and ns.Sync and type(ns.Sync.GetDiscordSyncStatus) == "function" then
+                local st = ns.Sync:GetDiscordSyncStatus()
+                local verText = (st.version > 0 and type(date) == "function" and st.version > 1000000000)
+                    and date("%d.%m.%Y %H:%M", st.version)
+                    or (st.version > 0 and tostring(st.version) or "keiner")
+                local extra = ""
+                if st.transferTotal and st.transferTotal > 0 then
+                    extra = string.format(" | Empfang: %d/%d Chunks", st.transferReceived or 0, st.transferTotal)
+                end
+                local localFlag = st.hasLocalImport and " | lokale DiscordImport.lua aktiv" or ""
+                DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                    "|cff00ccffAeternum:|r Discord-Sync angestoßen. Stand: %s (%d Profile, %d Chars%s%s).",
+                    verText, st.profileCount or 0, st.charCount or 0, localFlag, extra))
+            elseif DEFAULT_CHAT_FRAME then
+                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r Sync-Modul nicht verfügbar.")
+            end
         else
             if DEFAULT_CHAT_FRAME then
-                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r /aet (Fenster öffnen/schließen) | /aet reset (Position zurücksetzen)")
+                DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffAeternum:|r /aet (Fenster öffnen/schließen) | /aet reset (Position) | /aet syncdiscord (Discord-Mapping)")
             end
         end
     end
