@@ -12,6 +12,17 @@ local ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
 local PROFILE_ID_LEN = 8
 local VREQ_COOLDOWN = 60
 
+local DISCORD_SCHEMA_VERSION = 1
+local DISCORD_MAX_CHUNK_BYTES = 250
+local DISCORD_MAX_CHUNKS = 500
+local DISCORD_MAX_NICK_CHARS = 64
+local DISCORD_MAX_NICK_BYTES = 96
+local DISCORD_CLAIM_MIN = 1.0
+local DISCORD_CLAIM_MAX = 5.0
+local DISCORD_CLAIM_COOLDOWN = 45
+local DISCORD_CHECK_COOLDOWN = 120
+local DISCORD_TRANSFER_TIMEOUT = 180
+
 local syncInitialized = false
 local driverFrame
 local eventFrame
@@ -25,6 +36,15 @@ local collectingHave = false
 local helloSinceTs = 0
 local bestHaveTs = 0
 local bestHaveSender = nil
+
+local discordByChar = {}
+local discordByCharLower = {}
+local pendingClaims = {}
+local recentClaims = {}
+local incomingTransfer = nil
+local lastDiscordCheckClock = -999
+local pendingPullTimer = false
+local discordCheckScheduled = false
 
 local function RegisterPrefix(prefix)
     if C_ChatInfo and type(C_ChatInfo.RegisterAddonMessagePrefix) == "function" then
@@ -672,6 +692,608 @@ function ns.Sync:UpdateOwnProfile(discord, main, twinks)
     ns:NotifySyncUpdated()
 end
 
+------------------------------------------------------------------------
+-- Lokaler Discord-Import & Gossip-Sync (Sonderzeichen wie '|' bleiben erhalten)
+------------------------------------------------------------------------
+local DISCORD_ENCODE_MAP = {
+    ["%"] = "%25",
+    ["|"] = "%7C",
+    [";"] = "%3B",
+    ["="] = "%3D",
+    [","] = "%2C",
+}
+
+local DISCORD_DECODE_MAP = {
+    ["25"] = "%",
+    ["7C"] = "|",
+    ["3B"] = ";",
+    ["3D"] = "=",
+    ["2C"] = ",",
+}
+
+local function EncodeDiscordField(str)
+    if type(str) ~= "string" then
+        return ""
+    end
+    return (str:gsub("[%%|;=,]", DISCORD_ENCODE_MAP))
+end
+
+local function DecodeDiscordField(str)
+    if type(str) ~= "string" then
+        return ""
+    end
+    return (str:gsub("%%(%x%x)", function(hex)
+        return DISCORD_DECODE_MAP[string.upper(hex)] or ("%" .. hex)
+    end))
+end
+
+local function SanitizeDiscordNick(str)
+    if type(str) ~= "string" then
+        return ""
+    end
+    local cleaned = str:gsub("%c", "")
+    cleaned = cleaned:match("^%s*(.-)%s*$") or ""
+    cleaned = TrimUTF8Chars(cleaned, DISCORD_MAX_NICK_CHARS)
+    cleaned = TrimUTF8Bytes(cleaned, DISCORD_MAX_NICK_BYTES)
+    cleaned = cleaned:match("^%s*(.-)%s*$") or ""
+    return cleaned
+end
+
+local function SanitizeCharName(str)
+    if type(str) ~= "string" then
+        return ""
+    end
+    local stripped = ns:StripRealm(str)
+    local cleaned = stripped:gsub("[%c|;,=]", "")
+    cleaned = cleaned:match("^%s*(.-)%s*$") or ""
+    return TrimUTF8Bytes(cleaned, 48)
+end
+
+local function SanitizeDiscordId(str)
+    if type(str) ~= "string" then
+        return ""
+    end
+    local cleaned = str:match("^%s*(.-)%s*$") or ""
+    if cleaned == "" or #cleaned > 32 or not cleaned:match("^[a-zA-Z0-9_%-]+$") then
+        return ""
+    end
+    return cleaned
+end
+
+local function NormalizeDiscordProfiles(rawProfiles)
+    local list = {}
+    if type(rawProfiles) ~= "table" then
+        return list
+    end
+    for _, entry in ipairs(rawProfiles) do
+        if type(entry) == "table" then
+            local id = SanitizeDiscordId(entry.id)
+            local discord = SanitizeDiscordNick(entry.discord)
+            if id ~= "" and discord ~= "" and type(entry.chars) == "table" then
+                local chars = {}
+                local seen = {}
+                for _, rawChar in ipairs(entry.chars) do
+                    local cleanChar = SanitizeCharName(rawChar)
+                    if cleanChar ~= "" and not seen[cleanChar] then
+                        seen[cleanChar] = true
+                        table.insert(chars, cleanChar)
+                    end
+                end
+                if #chars > 0 then
+                    table.sort(chars)
+                    table.insert(list, {
+                        id = id,
+                        discord = discord,
+                        chars = chars,
+                    })
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        return a.id < b.id
+    end)
+    return list
+end
+
+local function GetDiscordStore()
+    if type(AeternumDB) ~= "table" then
+        return nil
+    end
+    local map = AeternumDB.discordMap
+    if type(map) ~= "table" then
+        return nil
+    end
+    return map
+end
+
+local function GetLocalDiscordVersion()
+    local map = GetDiscordStore()
+    return map and tonumber(map.version) or 0
+end
+
+local function RebuildDiscordLookup()
+    discordByChar = {}
+    discordByCharLower = {}
+    local map = GetDiscordStore()
+    if not map or type(map.profiles) ~= "table" then
+        return
+    end
+    for _, entry in ipairs(map.profiles) do
+        if type(entry) == "table" and type(entry.discord) == "string" and entry.discord ~= "" and type(entry.chars) == "table" then
+            for _, charName in ipairs(entry.chars) do
+                if type(charName) == "string" and charName ~= "" then
+                    discordByChar[charName] = entry.discord
+                    local lower = ns:LowerUTF8(charName)
+                    if lower ~= "" then
+                        discordByCharLower[lower] = entry.discord
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function FormatDiscordVersion(ver)
+    local num = tonumber(ver) or 0
+    if num > 1000000000 and type(date) == "function" then
+        return date("%d.%m.%Y %H:%M", num) .. " (" .. tostring(num) .. ")"
+    elseif num > 0 then
+        return tostring(num)
+    end
+    return "keiner"
+end
+
+local function BuildDiscordChunks(version, profiles)
+    local ver = math.floor(tonumber(version) or 0)
+    if ver <= 0 or ver > 999999999999 then
+        return nil
+    end
+
+    local headerReserve = #string.format("DMDATA|%d|%d|%d|%d|", DISCORD_SCHEMA_VERSION, ver, DISCORD_MAX_CHUNKS, DISCORD_MAX_CHUNKS)
+    local maxPayloadBytes = DISCORD_MAX_CHUNK_BYTES - headerReserve
+    if maxPayloadBytes < 32 then
+        return nil
+    end
+
+    local normalized = NormalizeDiscordProfiles(profiles)
+    local payloads = {}
+    local current = ""
+
+    local function FlushCurrent()
+        if current ~= "" then
+            table.insert(payloads, current)
+            current = ""
+        end
+    end
+
+    local function AppendSegment(seg)
+        if #seg > maxPayloadBytes then
+            return false
+        end
+        if current == "" then
+            current = seg
+            return true
+        end
+        if #current + 1 + #seg <= maxPayloadBytes then
+            current = current .. ";" .. seg
+            return true
+        end
+        FlushCurrent()
+        current = seg
+        return true
+    end
+
+    for _, entry in ipairs(normalized) do
+        local encId = EncodeDiscordField(entry.id)
+        local encDiscord = EncodeDiscordField(entry.discord)
+        local prefix = encId .. "=" .. encDiscord .. "="
+        if #prefix >= maxPayloadBytes - 20 then
+            local rawNick = entry.discord
+            while #rawNick > 0 and #prefix >= maxPayloadBytes - 20 do
+                rawNick = TrimUTF8Bytes(rawNick, #rawNick - 1)
+                encDiscord = EncodeDiscordField(rawNick)
+                prefix = encId .. "=" .. encDiscord .. "="
+            end
+        end
+
+        local charList = {}
+        local segLen = #prefix
+        for _, charName in ipairs(entry.chars) do
+            local encChar = EncodeDiscordField(charName)
+            local sep = (#charList > 0) and 1 or 0
+            if segLen + sep + #encChar <= maxPayloadBytes then
+                table.insert(charList, encChar)
+                segLen = segLen + sep + #encChar
+            else
+                if #charList > 0 then
+                    AppendSegment(prefix .. table.concat(charList, ","))
+                    charList = {}
+                    segLen = #prefix
+                end
+                if #prefix + #encChar <= maxPayloadBytes then
+                    table.insert(charList, encChar)
+                    segLen = #prefix + #encChar
+                end
+            end
+        end
+        if #charList > 0 then
+            AppendSegment(prefix .. table.concat(charList, ","))
+        end
+    end
+    FlushCurrent()
+
+    if #payloads == 0 then
+        payloads[1] = ""
+    end
+    if #payloads > DISCORD_MAX_CHUNKS then
+        return nil
+    end
+
+    local total = #payloads
+    local messages = {}
+    for idx, payload in ipairs(payloads) do
+        local msg = string.format("DMDATA|%d|%d|%d|%d|%s", DISCORD_SCHEMA_VERSION, ver, idx, total, payload)
+        if #msg > DISCORD_MAX_CHUNK_BYTES then
+            return nil
+        end
+        table.insert(messages, msg)
+    end
+    return messages
+end
+
+local function ScheduleDiscordClaim(targetShort, targetFull, peerVer)
+    if not syncInitialized or type(targetShort) ~= "string" or targetShort == "" or type(targetFull) ~= "string" or targetFull == "" then
+        return
+    end
+    local localVer = GetLocalDiscordVersion()
+    if localVer <= peerVer or #sendQueue > 300 then
+        return
+    end
+
+    local nowClock = type(GetTime) == "function" and GetTime() or 0
+    local recent = recentClaims[targetShort]
+    if recent and recent.untilClock > nowClock and recent.ver >= localVer then
+        return
+    end
+    if pendingClaims[targetShort] then
+        return
+    end
+
+    local claim = {
+        version = localVer,
+        targetFull = targetFull,
+        cancelled = false,
+    }
+    pendingClaims[targetShort] = claim
+
+    local delay = DISCORD_CLAIM_MIN + math.random() * (DISCORD_CLAIM_MAX - DISCORD_CLAIM_MIN)
+    ScheduleAfter(delay, function()
+        if claim.cancelled or pendingClaims[targetShort] ~= claim then
+            return
+        end
+        pendingClaims[targetShort] = nil
+
+        local curVer = GetLocalDiscordVersion()
+        if curVer <= peerVer then
+            return
+        end
+        local map = GetDiscordStore()
+        local chunks = BuildDiscordChunks(curVer, map and map.profiles or {})
+        if not chunks then
+            return
+        end
+
+        local fireClock = type(GetTime) == "function" and GetTime() or 0
+        recentClaims[targetShort] = { untilClock = fireClock + DISCORD_CLAIM_COOLDOWN, ver = curVer }
+        EnqueueMessage(string.format("DMCLAIM|%d|%d|%s", DISCORD_SCHEMA_VERSION, curVer, targetShort), "GUILD")
+        for _, chunkMsg in ipairs(chunks) do
+            EnqueueMessage(chunkMsg, "WHISPER", claim.targetFull)
+        end
+    end)
+end
+
+handlers["DMVER"] = function(parts, channel, shortSender, sender)
+    if channel ~= "GUILD" then
+        return
+    end
+    local schema = tonumber(parts[2])
+    local peerVer = tonumber(parts[3])
+    if schema ~= DISCORD_SCHEMA_VERSION or not peerVer or peerVer < 0 then
+        return
+    end
+    peerVer = math.floor(peerVer)
+
+    local localVer = GetLocalDiscordVersion()
+    if localVer > peerVer then
+        ScheduleDiscordClaim(shortSender, sender, peerVer)
+    elseif peerVer > localVer then
+        if incomingTransfer and incomingTransfer.ver >= peerVer then
+            return
+        end
+        if not pendingPullTimer then
+            pendingPullTimer = true
+            ScheduleAfter(2.0 + math.random() * 4.0, function()
+                pendingPullTimer = false
+                local curVer = GetLocalDiscordVersion()
+                if curVer < peerVer and not (incomingTransfer and incomingTransfer.ver >= peerVer) then
+                    EnqueueMessage(string.format("DMREQ|%d|%d", DISCORD_SCHEMA_VERSION, curVer), "GUILD")
+                end
+            end)
+        end
+    end
+end
+
+handlers["DMREQ"] = function(parts, channel, shortSender, sender)
+    if channel ~= "GUILD" then
+        return
+    end
+    local schema = tonumber(parts[2])
+    local peerVer = tonumber(parts[3])
+    if schema ~= DISCORD_SCHEMA_VERSION or not peerVer or peerVer < 0 then
+        return
+    end
+    ScheduleDiscordClaim(shortSender, sender, math.floor(peerVer))
+end
+
+handlers["DMCLAIM"] = function(parts, channel)
+    if channel ~= "GUILD" then
+        return
+    end
+    local schema = tonumber(parts[2])
+    local claimVer = tonumber(parts[3])
+    local targetShort = parts[4]
+    if schema ~= DISCORD_SCHEMA_VERSION or not claimVer or type(targetShort) ~= "string" or targetShort == "" then
+        return
+    end
+    claimVer = math.floor(claimVer)
+
+    local nowClock = type(GetTime) == "function" and GetTime() or 0
+    recentClaims[targetShort] = { untilClock = nowClock + DISCORD_CLAIM_COOLDOWN, ver = claimVer }
+
+    local claim = pendingClaims[targetShort]
+    if claim and claimVer >= claim.version then
+        claim.cancelled = true
+        pendingClaims[targetShort] = nil
+    end
+end
+
+handlers["DMDATA"] = function(parts, channel)
+    if channel ~= "WHISPER" then
+        return
+    end
+    local schema = tonumber(parts[2])
+    local ver = tonumber(parts[3])
+    local idx = tonumber(parts[4])
+    local total = tonumber(parts[5])
+    local payload = parts[6]
+    if schema ~= DISCORD_SCHEMA_VERSION or not ver or not idx or not total or type(payload) ~= "string" then
+        return
+    end
+    ver = math.floor(ver)
+    idx = math.floor(idx)
+    total = math.floor(total)
+    if ver <= 0 or total < 1 or total > DISCORD_MAX_CHUNKS or idx < 1 or idx > total then
+        return
+    end
+    if ver <= GetLocalDiscordVersion() then
+        return
+    end
+
+    local nowClock = type(GetTime) == "function" and GetTime() or 0
+    if incomingTransfer then
+        if nowClock - (incomingTransfer.updatedClock or 0) > DISCORD_TRANSFER_TIMEOUT then
+            incomingTransfer = nil
+        elseif ver > incomingTransfer.ver then
+            incomingTransfer = nil
+        elseif ver < incomingTransfer.ver then
+            return
+        elseif total ~= incomingTransfer.total then
+            incomingTransfer = nil
+            return
+        end
+    end
+
+    if not incomingTransfer then
+        incomingTransfer = {
+            ver = ver,
+            total = total,
+            chunks = {},
+            received = 0,
+            updatedClock = nowClock,
+        }
+    end
+
+    if incomingTransfer.chunks[idx] == nil then
+        incomingTransfer.chunks[idx] = payload
+        incomingTransfer.received = incomingTransfer.received + 1
+    end
+    incomingTransfer.updatedClock = nowClock
+
+    if incomingTransfer.received < incomingTransfer.total then
+        return
+    end
+
+    local transfer = incomingTransfer
+    incomingTransfer = nil
+    pendingPullTimer = false
+
+    local byId = {}
+    local orderedIds = {}
+    for cIdx = 1, transfer.total do
+        local chunkPayload = transfer.chunks[cIdx]
+        if type(chunkPayload) ~= "string" then
+            return
+        end
+        if chunkPayload ~= "" then
+            local records = SplitExact(chunkPayload, ";")
+            for _, rec in ipairs(records) do
+                if rec ~= "" then
+                    local fields = SplitExact(rec, "=")
+                    if #fields ~= 3 then
+                        return
+                    end
+                    local id = SanitizeDiscordId(DecodeDiscordField(fields[1]))
+                    local discord = SanitizeDiscordNick(DecodeDiscordField(fields[2]))
+                    if id == "" or discord == "" then
+                        return
+                    end
+                    local entry = byId[id]
+                    if not entry then
+                        entry = { id = id, discord = discord, chars = {}, seen = {} }
+                        byId[id] = entry
+                        table.insert(orderedIds, id)
+                    end
+                    local rawChars = SplitExact(fields[3], ",")
+                    for _, rawChar in ipairs(rawChars) do
+                        local cleanChar = SanitizeCharName(DecodeDiscordField(rawChar))
+                        if cleanChar ~= "" and not entry.seen[cleanChar] then
+                            entry.seen[cleanChar] = true
+                            table.insert(entry.chars, cleanChar)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if ver <= GetLocalDiscordVersion() or type(AeternumDB) ~= "table" then
+        return
+    end
+
+    local rawProfiles = {}
+    for _, id in ipairs(orderedIds) do
+        table.insert(rawProfiles, byId[id])
+    end
+
+    AeternumDB.discordMap = {
+        schemaVersion = DISCORD_SCHEMA_VERSION,
+        version = ver,
+        profiles = NormalizeDiscordProfiles(rawProfiles),
+    }
+    RebuildDiscordLookup()
+    ns:NotifySyncUpdated()
+end
+
+function ns.Sync:GetDiscordVersion()
+    return GetLocalDiscordVersion()
+end
+
+function ns.Sync:GetDiscordMapping(charName)
+    if type(charName) ~= "string" or charName == "" then
+        return nil, 0
+    end
+    local clean = ns:StripRealm(charName)
+    local found = discordByChar[charName] or discordByChar[clean]
+    if not found and clean ~= "" then
+        found = discordByCharLower[ns:LowerUTF8(clean)]
+    end
+    if found and found ~= "" then
+        return found, GetLocalDiscordVersion()
+    end
+    return nil, 0
+end
+
+function ns.Sync:GetDiscordMappingForChars(charList)
+    if type(charList) ~= "table" then
+        return nil, 0
+    end
+    for _, name in ipairs(charList) do
+        local found, ver = self:GetDiscordMapping(name)
+        if found then
+            return found, ver
+        end
+    end
+    return nil, 0
+end
+
+function ns.Sync:GetDiscordSyncStatus()
+    local map = GetDiscordStore()
+    local profileCount = (map and type(map.profiles) == "table") and #map.profiles or 0
+    local charCount = 0
+    for _ in pairs(discordByChar) do
+        charCount = charCount + 1
+    end
+    local imp = type(ns.DiscordImport) == "table" and ns.DiscordImport or nil
+    local impVer = (imp and tonumber(imp.version)) and math.floor(tonumber(imp.version)) or 0
+    return {
+        version = GetLocalDiscordVersion(),
+        profileCount = profileCount,
+        charCount = charCount,
+        hasLocalImport = imp ~= nil and tonumber(imp.schemaVersion) == DISCORD_SCHEMA_VERSION and type(imp.profiles) == "table",
+        localImportVersion = impVer,
+        transferReceived = incomingTransfer and incomingTransfer.received or 0,
+        transferTotal = incomingTransfer and incomingTransfer.total or 0,
+        queueLen = #sendQueue,
+    }
+end
+
+function ns.Sync:ImportLocalDiscordData(silent)
+    local imp = type(ns.DiscordImport) == "table" and ns.DiscordImport or nil
+    if not imp or tonumber(imp.schemaVersion) ~= DISCORD_SCHEMA_VERSION or type(imp.profiles) ~= "table" then
+        return false, GetLocalDiscordVersion(), 0
+    end
+    local ver = math.floor(tonumber(imp.version) or 0)
+    if ver <= 0 then
+        return false, GetLocalDiscordVersion(), 0
+    end
+
+    local localVer = GetLocalDiscordVersion()
+    if ver <= localVer then
+        return false, localVer, 0
+    end
+    if type(AeternumDB) ~= "table" then
+        AeternumDB = {}
+    end
+
+    local profiles = NormalizeDiscordProfiles(imp.profiles)
+    AeternumDB.discordMap = {
+        schemaVersion = DISCORD_SCHEMA_VERSION,
+        version = ver,
+        profiles = profiles,
+    }
+    if incomingTransfer and incomingTransfer.ver <= ver then
+        incomingTransfer = nil
+    end
+    pendingPullTimer = false
+    RebuildDiscordLookup()
+    ns:NotifySyncUpdated()
+
+    if not silent and type(DEFAULT_CHAT_FRAME) == "table" and type(DEFAULT_CHAT_FRAME.AddMessage) == "function" then
+        DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff00ccffAeternum:|r Discord-Mapping importiert (%d Profile, Version %s).",
+            #profiles, FormatDiscordVersion(ver)))
+    end
+    return true, ver, #profiles
+end
+
+function ns.Sync:RequestDiscordSync(force)
+    if not syncInitialized then
+        return false
+    end
+    local nowClock = type(GetTime) == "function" and GetTime() or 0
+    if not force and (nowClock - lastDiscordCheckClock) < DISCORD_CHECK_COOLDOWN then
+        return false
+    end
+    lastDiscordCheckClock = nowClock
+    EnqueueMessage(string.format("DMVER|%d|%d", DISCORD_SCHEMA_VERSION, GetLocalDiscordVersion()), "GUILD")
+    return true
+end
+
+local function ScheduleDiscordZoneCheck()
+    if discordCheckScheduled then
+        return
+    end
+    local nowClock = type(GetTime) == "function" and GetTime() or 0
+    if (nowClock - lastDiscordCheckClock) < DISCORD_CHECK_COOLDOWN then
+        return
+    end
+    discordCheckScheduled = true
+    ScheduleAfter(6 + math.random() * 8, function()
+        discordCheckScheduled = false
+        ns.Sync:RequestDiscordSync(false)
+    end)
+end
+
 function ns.Sync:Init()
     if syncInitialized then
         return
@@ -688,14 +1310,30 @@ function ns.Sync:Init()
         AeternumDB.syncCache = {}
     end
 
+    RebuildDiscordLookup()
+    local importedDiscord = self:ImportLocalDiscordData(false)
+
     RegisterPrefix(PREFIX)
 
     driverFrame = CreateFrame("Frame")
     eventFrame = CreateFrame("Frame")
     eventFrame:RegisterEvent("CHAT_MSG_ADDON")
-    eventFrame:SetScript("OnEvent", function(_, _, prefix, message, channel, sender)
-        OnAddonMessage(prefix, message, channel, sender)
+    eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+    eventFrame:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
+        if event == "CHAT_MSG_ADDON" then
+            OnAddonMessage(prefix, message, channel, sender)
+        elseif event == "PLAYER_ENTERING_WORLD" then
+            ScheduleDiscordZoneCheck()
+        end
     end)
+
+    if importedDiscord then
+        ScheduleAfter(4 + math.random() * 4, function()
+            self:RequestDiscordSync(true)
+        end)
+    else
+        ScheduleDiscordZoneCheck()
+    end
 
     ns:RegisterRosterListener(function()
         self:MigrateOwnName()

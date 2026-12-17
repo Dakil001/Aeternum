@@ -16,3 +16,6 @@ Desktop.ini
 # Raw icon sources & conversion tools
 raw_icons/
 raid_*.jpg
+
+# Local private Discord import (never commit or package)
+DiscordImport.lua

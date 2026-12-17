@@ -57,6 +57,13 @@ local function FormatTimestamp(ts)
     return "Unbekannt"
 end
 
+local function EscapeWoWText(text)
+    if type(text) ~= "string" then
+        return ""
+    end
+    return (text:gsub("|", "||"))
+end
+
 local function StyleButton(btn, isGold, isEnabled)
     if not isEnabled then
         btn.bg:SetVertexColor(0.09, 0.11, 0.10, 0.65)
@@ -639,15 +646,18 @@ local function GetOrCreateRow(index)
         if item.role ~= "" then
             GameTooltip:AddLine("Rolle: " .. item.role, 0.88, 0.88, 0.92)
         end
-        GameTooltip:AddLine("Discord: " .. (item.discord ~= "" and item.discord or "-"), 0.62, 0.80, 1.0)
+        GameTooltip:AddLine("Discord: " .. (item.discord ~= "" and EscapeWoWText(item.discord) or "-"), 0.62, 0.80, 1.0)
         GameTooltip:AddLine("Twinks: " .. (#item.otherTwinks > 0 and table.concat(item.otherTwinks, ", ") or "-"), 0.88, 0.88, 0.92, true)
         if item.noteTwinks and #item.noteTwinks > 0 then
             GameTooltip:AddLine("Twinks aus Gildennotiz: " .. table.concat(item.noteTwinks, ", "), 0.70, 0.85, 0.70, true)
         end
         if item.updatedAt and item.updatedAt > 0 then
             GameTooltip:AddLine("Aktualisiert: " .. FormatTimestamp(item.updatedAt), 0.65, 0.65, 0.70)
-        else
+        elseif not item.discordFromMap then
             GameTooltip:AddLine("Kein Aeternum-Profil", 0.65, 0.65, 0.70)
+        end
+        if item.discordFromMap and item.discordVersion and item.discordVersion > 0 then
+            GameTooltip:AddLine("Discord-Mapping: " .. FormatTimestamp(item.discordVersion), 0.62, 0.80, 1.0)
         end
         GameTooltip:AddLine("Linksklick zum Anflüstern", 0.72, 0.77, 0.63)
         if #item.twinkList > 0 then
@@ -830,6 +840,16 @@ local function BuildBaseItems()
     for profileId, entry in pairs(merged) do
         local twinks = entry.twinks
         local discordStr = type(entry.discord) == "string" and entry.discord or ""
+        local discordFromMap = false
+        local discordVersion = 0
+        if ns.Sync and type(ns.Sync.GetDiscordMappingForChars) == "function" then
+            local mappedDiscord, mappedVer = ns.Sync:GetDiscordMappingForChars(twinks)
+            if type(mappedDiscord) == "string" and mappedDiscord ~= "" then
+                discordStr = mappedDiscord
+                discordFromMap = true
+                discordVersion = mappedVer or 0
+            end
+        end
 
         local onlineChar = nil
         if onlineMembers[entry.main] then
@@ -899,6 +919,8 @@ local function BuildBaseItems()
             mainLower = searchParts[1],
             searchText = table.concat(searchParts, "\001"),
             discord = discordStr,
+            discordFromMap = discordFromMap,
+            discordVersion = discordVersion,
             twinks = twinks,
             otherTwinks = otherTwinks,
             noteTwinks = entry.noteTwinks,
@@ -1542,7 +1564,7 @@ RefreshList = function(resetScroll)
             end
 
             if item.discord ~= "" then
-                row.discordText:SetText(item.discord)
+                row.discordText:SetText(EscapeWoWText(item.discord))
                 row.discordText:SetTextColor(0.75, 0.78, 0.70)
             else
                 row.discordText:SetText("-")
