@@ -80,7 +80,7 @@ end
 
 local ADDON_ICON_SIZE = 16
 local SKILL_W = 50
-local BOOK_W = 60
+local BOOK_W = 68
 local ACTION_SIZE = 18
 local TAB_W = 262
 local TAB_HEADER_H = 24
@@ -91,6 +91,14 @@ local RECIPEBOOK_PROFS = {
     alchemy = true,
     tailoring = true,
     engineering = true,
+}
+local RECIPEBOOK_PROF_ORDER = {
+    "alchemy",
+    "engineering",
+    "leatherworking",
+    "blacksmithing",
+    "tailoring",
+    "enchanting",
 }
 
 local PROF_COLORS = {
@@ -161,8 +169,13 @@ local function OpenRecipes(player)
     if not player then
         return
     end
-    local profKey = (player.entry and player.entry.profKey) or selectedProfession
-    if selectedProfession ~= nil and profKey and RECIPEBOOK_PROFS[profKey]
+    local profKey
+    if selectedProfession ~= nil then
+        profKey = (player.entry and player.entry.profKey) or selectedProfession
+    elseif (player.recipeCount or 0) > 0 then
+        profKey = player.recipeCategory
+    end
+    if profKey and RECIPEBOOK_PROFS[profKey]
         and ns.RecipeBook and type(ns.RecipeBook.ShowCrafter) == "function" then
         if GameTooltip then
             GameTooltip:Hide()
@@ -313,12 +326,13 @@ end
 local function ComputeLayout(availWidth, allMode)
     local w = (type(availWidth) == "number" and availWidth > 200) and availWidth or 560
     if allMode then
-        local nameW = math.floor(math.max(135, math.min(190, w * 0.27)))
-        local twinkW = math.floor(math.max(100, math.min(155, w * 0.21)))
+        local nameW = math.floor(math.max(120, math.min(175, w * 0.24)))
+        local twinkW = math.floor(math.max(90, math.min(140, w * 0.18)))
         local twinkX = NAME_X + nameW + 10
         local profsX = twinkX + twinkW + 10
-        local actionsX = math.max(profsX + 120, w - 54)
-        local profsW = math.max(100, actionsX - profsX - 10)
+        local actionsX = math.max(profsX + 90 + BOOK_W + 22, w - 54)
+        local bookX = actionsX - BOOK_W - 12
+        local profsW = math.max(90, bookX - profsX - 10)
         return {
             allMode = true,
             availWidth = w,
@@ -327,13 +341,14 @@ local function ComputeLayout(availWidth, allMode)
             twinkX = twinkX,
             skillX = profsX,
             profsW = profsW,
-            bookX = profsX,
+            bookX = bookX,
             actionsX = actionsX,
         }
     end
-    local nameW = math.floor(math.max(150, math.min(240, w * 0.30)))
+    local nameW = math.floor(math.max(140, math.min(240, w * 0.28)))
     local twinkX = NAME_X + nameW + 10
     local skillX = twinkX + nameW + 10
+    local bookX = skillX + SKILL_W + 12
     return {
         allMode = false,
         availWidth = w,
@@ -342,8 +357,8 @@ local function ComputeLayout(availWidth, allMode)
         twinkX = twinkX,
         skillX = skillX,
         profsW = SKILL_W,
-        bookX = skillX + SKILL_W + 14,
-        actionsX = skillX + SKILL_W + 14 + BOOK_W + 10,
+        bookX = bookX,
+        actionsX = bookX + BOOK_W + 12,
     }
 end
 
@@ -493,6 +508,20 @@ local function GetOrCreateRow(index)
                     GameTooltip:AddLine(line, 1, 1, 1)
                 end
             end
+            if (player.recipeCount or 0) > 0 and ns.RecipeBook and type(ns.RecipeBook.CountKnownIn) == "function" then
+                local parts = {}
+                for _, key in ipairs(RECIPEBOOK_PROF_ORDER) do
+                    local c = ns.RecipeBook:CountKnownIn(player.name, key)
+                    if c > 0 then
+                        parts[#parts + 1] = string.format("%s: %d", GetProfessionMeta(key).label, c)
+                    end
+                end
+                if #parts > 0 then
+                    GameTooltip:AddLine(string.format("Rezepte gesamt: %d (%s)", player.recipeCount, table.concat(parts, ", ")), 0.72, 0.77, 0.63)
+                else
+                    GameTooltip:AddLine(string.format("Rezepte gesamt: %d", player.recipeCount), 0.72, 0.77, 0.63)
+                end
+            end
         elseif entry then
             local line = entry.skillKnown
                 and string.format("%s (%d/%d)", entry.profLabel, entry.skill, entry.maxSkill)
@@ -535,7 +564,8 @@ local function GetOrCreateRow(index)
         else
             GameTooltip:AddLine("Status: Offline", 0.65, 0.65, 0.65)
         end
-        local canOpenBook = selectedProfession ~= nil and entry and RECIPEBOOK_PROFS[entry.profKey]
+        local canOpenBook = (selectedProfession ~= nil and entry and RECIPEBOOK_PROFS[entry.profKey])
+            or (selectedProfession == nil and (player.recipeCount or 0) > 0 and player.recipeCategory and RECIPEBOOK_PROFS[player.recipeCategory])
         GameTooltip:AddLine(canOpenBook and "Linksklick: Rezepte im Rezeptbuch anzeigen" or "Linksklick zum Anflüstern", 0.72, 0.77, 0.63)
         GameTooltip:Show()
     end)
@@ -675,7 +705,7 @@ local function EnsureSelectedProfession(stats)
 end
 
 local function IsSortKeyVisible(key)
-    if key == "name" then
+    if key == "name" or key == "recipes" then
         return true
     end
     return key == "skill" and selectedProfession ~= nil
@@ -781,6 +811,12 @@ local function CollectFilteredEntries()
             if needle == ""
                 or player.nameLower:find(needle, 1, true) ~= nil
                 or player.profsSearch:find(needle, 1, true) ~= nil then
+                local recipeCount, bestCat = 0, nil
+                if ns.RecipeBook and type(ns.RecipeBook.CountKnownAll) == "function" then
+                    recipeCount, bestCat = ns.RecipeBook:CountKnownAll(player.name)
+                end
+                player.recipeCount = recipeCount
+                player.recipeCategory = bestCat
                 results[#results + 1] = player
             end
         end
@@ -834,6 +870,12 @@ local function CollectFilteredEntries()
                             player.addonSeen, player.isSelf = ns.Professions:GetAddonLastSeen(entry.name)
                             player.addonCraft = ns.Professions:HasProfessionReport(entry.name)
                         end
+                        local recipeCount = 0
+                        if ns.RecipeBook and type(ns.RecipeBook.CountKnownIn) == "function" then
+                            recipeCount = ns.RecipeBook:CountKnownIn(entry.name, selectedProfession)
+                        end
+                        player.recipeCount = recipeCount
+                        player.recipeCategory = RECIPEBOOK_PROFS[selectedProfession] and selectedProfession or nil
                         players[entry.name] = player
                         table.insert(results, player)
                     end
@@ -846,6 +888,11 @@ local function CollectFilteredEntries()
         local function Value(player)
             if sortKey == "name" then
                 return player.nameLower
+            elseif sortKey == "recipes" then
+                if (player.recipeCount or 0) > 0 then
+                    return player.recipeCount
+                end
+                return nil
             end
             if player.entry and player.entry.skillKnown then
                 return player.entry.skill
@@ -904,15 +951,16 @@ local function UpdateHeaders(layout)
         skillHeaderText:SetJustifyH("LEFT")
         skillHeaderText:SetText("Berufe")
         skillHeaderText:SetTextColor(0.66, 0.70, 0.58)
-        bookHeaderText:Hide()
     else
         skillHeaderText:SetWidth(SKILL_W)
         skillHeaderText:SetJustifyH("CENTER")
         ns.UI:ApplySortLabel(skillHeaderText, "Skill", sortKey == "skill", sortAsc)
-        bookHeaderText:ClearAllPoints()
-        bookHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.bookX, 0)
-        bookHeaderText:Show()
     end
+
+    bookHeaderText:ClearAllPoints()
+    bookHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.bookX, 0)
+    ns.UI:ApplySortLabel(bookHeaderText, "Rezepte", sortKey == "recipes", sortAsc)
+    bookHeaderText:Show()
 
     actionsHeaderText:ClearAllPoints()
     actionsHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.actionsX - 8, 0)
@@ -1231,8 +1279,6 @@ local function RefreshList(resetScroll)
 
         if layout.allMode then
             row.skillText:Hide()
-            row.bookText:Hide()
-            player.recipeCount = 0
             row.profsText:ClearAllPoints()
             row.profsText:SetPoint("LEFT", row, "LEFT", layout.skillX, 0)
             row.profsText:SetWidth(layout.profsW)
@@ -1255,23 +1301,19 @@ local function RefreshList(resetScroll)
                 row.skillText:SetTextColor(0.55, 0.59, 0.50)
             end
             row.skillText:Show()
-
-            local recipeCount = 0
-            if ns.RecipeBook and type(ns.RecipeBook.CountKnownIn) == "function" then
-                recipeCount = ns.RecipeBook:CountKnownIn(player.name, selectedProfession)
-            end
-            player.recipeCount = recipeCount
-            row.bookText:ClearAllPoints()
-            row.bookText:SetPoint("LEFT", row, "LEFT", layout.bookX, 0)
-            if recipeCount > 0 then
-                row.bookText:SetText(tostring(recipeCount))
-                row.bookText:SetTextColor(0.87, 0.89, 0.83)
-            else
-                row.bookText:SetText("-")
-                row.bookText:SetTextColor(0.55, 0.59, 0.50)
-            end
-            row.bookText:Show()
         end
+
+        local recipeCount = player.recipeCount or 0
+        row.bookText:ClearAllPoints()
+        row.bookText:SetPoint("LEFT", row, "LEFT", layout.bookX, 0)
+        if recipeCount > 0 then
+            row.bookText:SetText(tostring(recipeCount))
+            row.bookText:SetTextColor(0.87, 0.89, 0.83)
+        else
+            row.bookText:SetText("-")
+            row.bookText:SetTextColor(0.55, 0.59, 0.50)
+        end
+        row.bookText:Show()
         row.whisperBtn:ClearAllPoints()
         row.whisperBtn:SetPoint("LEFT", row, "LEFT", layout.actionsX, 0)
         row.mailBtn:ClearAllPoints()
@@ -1664,6 +1706,9 @@ local function Build(parent)
             return
         end
         SetSort("skill")
+    end)
+    ns.UI:AttachSortButton(headerFrame, bookHeaderText, function()
+        SetSort("recipes")
     end)
     local headerLine = listPanel:CreateTexture(nil, "ARTWORK")
     headerLine:SetTexture("Interface\\Buttons\\WHITE8x8")

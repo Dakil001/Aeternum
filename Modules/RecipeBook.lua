@@ -106,6 +106,8 @@ function RB:GetCrafters(id)
     return list
 end
 
+local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering" }
+
 -- Anzahl der Rezepte einer Kategorie (Beruf), die ein Spieler kann.
 function RB:CountKnownIn(name, category)
     local rec = Store()[name]
@@ -120,6 +122,37 @@ function RB:CountKnownIn(name, category)
         end
     end
     return n
+end
+
+-- Gesamtanzahl der Rezepte über alle Berufe, die ein Spieler kann (sowie der Beruf mit den meisten Rezepten).
+function RB:CountKnownAll(name)
+    local rec = Store()[name]
+    if type(rec) ~= "table" or type(rec.ids) ~= "table" or next(rec.ids) == nil or type(ns.Recipes) ~= "table" then
+        return 0, nil
+    end
+    local total = 0
+    local bestCat, bestCount = nil, 0
+    local seen = {}
+    for _, key in ipairs(PROFESSION_KEYS) do
+        local section = ns.Recipes[key]
+        if type(section) == "table" then
+            local catCount = 0
+            for id in pairs(section) do
+                if type(id) == "number" and rec.ids[id] then
+                    catCount = catCount + 1
+                    if not seen[id] then
+                        seen[id] = true
+                        total = total + 1
+                    end
+                end
+            end
+            if catCount > bestCount then
+                bestCount = catCount
+                bestCat = key
+            end
+        end
+    end
+    return total, bestCat
 end
 
 function RB:CountKnownByMe(ids)
@@ -137,8 +170,6 @@ end
 
 -- Beruf-Prüfung: Markieren darf nur, wer den Beruf selbst hat (laut Berufsliste des eigenen Charakters,
 -- die ns.Professions in AeternumDB.craftCache pflegt).
-local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering" }
-
 local function CategoryOf(id)
     if type(ns.Recipes) == "table" then
         for _, key in ipairs(PROFESSION_KEYS) do
