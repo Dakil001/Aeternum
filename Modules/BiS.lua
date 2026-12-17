@@ -39,7 +39,7 @@ local RIGHT_SLOTS = {
 local BOTTOM_SLOTS = {
     { key = "weapon", token = "MainHandSlot",      label = "Waffe" },
     { key = "shield", token = "SecondaryHandSlot", label = "Schild / Nebenhand" },
-    { key = nil,      token = "RangedSlot",        label = "Fernkampf" },
+    { key = "ranged",  token = "RangedSlot",        label = "Fernkampf" },
 }
 
 local SOURCE_LABEL = {
@@ -53,15 +53,20 @@ local SOURCE_LABEL = {
 }
 local SOURCE_ORDER = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering" }
 
-local SPEC_LABEL = { protection = "Schutz", arms = "Waffen", fury = "Furor" }
-local SPEC_ORDER = { protection = 1, arms = 2, fury = 3 }
+local SPEC_LABEL = {
+    protection = "Schutz", arms = "Waffen", fury = "Furor",
+    balance = "Gleichgewicht", feral = "Wilder Kampf", restoration = "Wiederherstellung",
+    holy = "Heilig", shadow = "Schatten", discipline = "Disziplin", retribution = "Vergeltung",
+    beastmastery = "Tierherrschaft", marksmanship = "Treffsicherheit", survival = "Überleben", frost = "Frost", arcane = "Arkan", fire = "Feuer", affliction = "Gebrechen", demonology = "Dämonologie", destruction = "Zerstörung", elemental = "Elementar", enhancement = "Verstärkung", assassination = "Meucheln", combat = "Kampf", subtlety = "Täuschung",
+}
+local SPEC_ORDER = { protection = 1, arms = 2, fury = 3, balance = 1, feral = 2, restoration = 3, discipline = 1, holy = 2, shadow = 3, retribution = 3, assassination = 1, combat = 2, subtlety = 3, elemental = 1, enhancement = 2, beastmastery = 1, marksmanship = 2, survival = 3, frost = 1, arcane = 2, fire = 3, affliction = 1, demonology = 2, destruction = 3 }
 
 local rootFrame
 local slotPanel, detailPanel, modelFrame, bgFrame, modelClip
 local SetupModelControls, ApplyBackground
 local slotButtons = {}
 local rowPool = {}
-local classButtons = {}
+local classDropdown
 local specButtons = {}
 local headingText, subText, emptyText
 local classHost, specHost
@@ -75,12 +80,29 @@ local function GetData()
     return type(ns.BiSEnchants) == "table" and ns.BiSEnchants or {}
 end
 
+local function ClassLabel(token)
+    local names = _G.LOCALIZED_CLASS_NAMES_MALE
+    if type(names) == "table" and names[token] then
+        return names[token]
+    end
+    return token
+end
+
 local function SortedClasses()
     local list = {}
     for token in pairs(GetData()) do
         list[#list + 1] = token
     end
-    table.sort(list)
+    table.sort(list, function(a, b)
+        local la, lb = ClassLabel(a), ClassLabel(b)
+        if ns.LowerUTF8 then
+            la, lb = ns:LowerUTF8(la), ns:LowerUTF8(lb)
+        end
+        if la ~= lb then
+            return la < lb
+        end
+        return a < b
+    end)
     return list
 end
 
@@ -100,14 +122,6 @@ local function SortedSpecs(class)
         return a < b
     end)
     return list
-end
-
-local function ClassLabel(token)
-    local names = _G.LOCALIZED_CLASS_NAMES_MALE
-    if type(names) == "table" and names[token] then
-        return names[token]
-    end
-    return token
 end
 
 -- Eintrag zu einer ID suchen: gibt entry, sourceKey zurück.
@@ -574,8 +588,8 @@ end
 -- Klasse / Spec
 
 local function StyleSelectors()
-    for _, btn in ipairs(classButtons) do
-        StyleFlat(btn, btn.token == selectedClass)
+    if classDropdown then
+        classDropdown:SetValue(selectedClass)
     end
     for _, btn in ipairs(specButtons) do
         StyleFlat(btn, btn.token == selectedSpec)
@@ -599,36 +613,73 @@ local function RebuildSpecButtons()
         end
         btn.token = spec
         btn.label:SetText(SPEC_LABEL[spec] or spec)
+        local w = math.max(86, math.ceil((btn.label:GetStringWidth() or 60) + 28))
+        btn:SetWidth(w)
         btn:ClearAllPoints()
         btn:SetPoint("TOPLEFT", specHost, "TOPLEFT", x, 0)
         btn:Show()
-        x = x + 90
+        x = x + w + 4
     end
 end
 
 local function RebuildClassButtons()
-    local classes = SortedClasses()
-    local x = 0
-    for index, token in ipairs(classes) do
-        local btn = classButtons[index]
-        if not btn then
-            btn = MakeFlatButton(classHost, "", 96)
-            btn:SetScript("OnClick", function(self)
-                selectedClass = self.token
-                local specs = SortedSpecs(selectedClass)
-                selectedSpec = specs[1]
-                RebuildSpecButtons()
-                ns.BiSPage.Refresh()
-            end)
-            classButtons[index] = btn
+    if not classDropdown then
+        local function Options()
+            local list = {}
+            for _, token in ipairs(SortedClasses()) do
+                local r, g, b = ns:GetClassColor(token, nil, 0.87, 0.89, 0.83)
+                list[#list + 1] = { key = token, label = ClassLabel(token), r = r, g = g, b = b }
+            end
+            return list
         end
-        btn.token = token
-        btn.label:SetText(ClassLabel(token))
-        btn:ClearAllPoints()
-        btn:SetPoint("TOPLEFT", classHost, "TOPLEFT", x, 0)
-        btn:Show()
-        x = x + 100
+        classDropdown = ns.UI:CreateDropdown(classHost, 200, "Klasse wählen", selectedClass, Options, function(token)
+            if not token then
+                return
+            end
+            selectedClass = token
+            local specs = SortedSpecs(selectedClass)
+            selectedSpec = specs[1]
+            RebuildSpecButtons()
+            ns.BiSPage.Refresh()
+        end, true)
+        classDropdown:SetPoint("TOPLEFT", classHost, "TOPLEFT", 0, 0)
     end
+    classDropdown:SetValue(selectedClass)
+end
+
+-- Talentreihenfolge der Klassen (Reiter 1-3) in Classic
+local TALENT_TABS = {
+    WARRIOR = { "arms", "fury", "protection" },
+    PALADIN = { "holy", "protection", "retribution" },
+    HUNTER = { "beastmastery", "marksmanship", "survival" },
+    ROGUE = { "assassination", "combat", "subtlety" },
+    PRIEST = { "discipline", "holy", "shadow" },
+    SHAMAN = { "elemental", "enhancement", "restoration" },
+    MAGE = { "arcane", "fire", "frost" },
+    WARLOCK = { "affliction", "demonology", "destruction" },
+    DRUID = { "balance", "feral", "restoration" },
+}
+
+-- Spec mit den meisten Talentpunkten, sonst nil (keine Punkte, gleich viele oder keine Talentdaten)
+local function PlayerSpec(class)
+    local tabs = TALENT_TABS[class]
+    if not tabs or type(GetTalentTabInfo) ~= "function" then
+        return nil
+    end
+    local best, bestPoints, tie = nil, 0, false
+    for index, spec in ipairs(tabs) do
+        local ok, _, _, points = pcall(GetTalentTabInfo, index)
+        points = ok and tonumber(points) or 0
+        if points > bestPoints then
+            best, bestPoints, tie = spec, points, false
+        elseif points == bestPoints and points > 0 then
+            tie = true
+        end
+    end
+    if tie then
+        return nil
+    end
+    return best
 end
 
 local function EnsureSelection()
@@ -658,7 +709,15 @@ local function EnsureSelection()
         end
     end
     if not specValid then
-        selectedSpec = specs[1]
+        local _, playerClass = UnitClass("player")
+        local mine = selectedClass == playerClass and PlayerSpec(playerClass) or nil
+        local mineValid = false
+        for _, spec in ipairs(specs) do
+            if spec == mine then
+                mineValid = true
+            end
+        end
+        selectedSpec = mineValid and mine or specs[1]
     end
     if not selectedSlot then
         for _, def in ipairs(LEFT_SLOTS) do

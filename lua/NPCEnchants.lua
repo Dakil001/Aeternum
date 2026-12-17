@@ -13,8 +13,14 @@ ns.NPCEnchants = {
     [5421] = { nameDE = "Feuerverzauberung", kind = "item", npc = "Sigrun Ironhew", zone = "Ödland" },
     [11645] = { nameDE = "Geringes Arkanum der Gier", kind = "item", npc = "Mathredis Firestar", zone = "Brennende Steppe" },
     [11646] = { nameDE = "Geringes Arkanum der Gier", kind = "item", npc = "Mathredis Firestar", zone = "Brennende Steppe" },
+    [11649] = { nameDE = "Geringes Arkanum der Gier", kind = "item", npc = "Mathredis Firestar", zone = "Brennende Steppe" },
+    [11647] = { nameDE = "Geringes Arkanum der Gier", kind = "item", npc = "Mathredis Firestar", zone = "Brennende Steppe" },
+    [11648] = { nameDE = "Geringes Arkanum der Gier", kind = "item", npc = "Mathredis Firestar", zone = "Brennende Steppe" },
     [18172] = { nameDE = "Naturmantel der Dämmerung", kind = "item", npc = "Rüstmeisterin Miranda Knackschloss", zone = "Östliche Pestländer" },
+    [18169] = { nameDE = "Flammenmantel der Dämmerung", kind = "item", npc = "Rüstmeisterin Miranda Knackschloss", zone = "Östliche Pestländer" },
+    [18173] = { nameDE = "Schattenmantel der Dämmerung", kind = "item", npc = "Rüstmeisterin Miranda Knackschloss", zone = "Östliche Pestländer" },
     [18182] = { nameDE = "Chromatischer Mantel der Dämmerung", kind = "item", npc = "Rüstmeisterin Miranda Knackschloss", zone = "Östliche Pestländer" },
+    [18330] = { nameDE = "Arkanum des Fokus", kind = "item", npc = "Hüter des Wissens Lydros", zone = "Düsterbruch Nord" },
     [18329] = { nameDE = "Arkanum der Schnelligkeit", kind = "item", npc = "Hüter des Wissens Lydros", zone = "Düsterbruch Nord" },
 }
 -- Hinweis: 18329 (Arkanum der Schnelligkeit) steht in der Tabelle teils als NPC, teils als Quest (Furor Kopf).

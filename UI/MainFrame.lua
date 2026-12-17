@@ -184,7 +184,7 @@ end
 
 -- Allgemeines Auswahlfeld: "Alle" (nil) oder eine Option. getOptions() liefert eine Liste
 -- { key = ..., label = ..., r = , g = , b = , icon = } (ohne "Alle"); allLabel steht bei "Alle"
-function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onChange)
+function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onChange, noAll)
     local WHITE = "Interface\\Buttons\\WHITE8x8"
     local value = initial
     local dd = CreateFrame("Button", nil, parent)
@@ -313,7 +313,9 @@ function ns.UI:CreateDropdown(parent, width, allLabel, initial, getOptions, onCh
         if value and not seen[value] then
             list[#list + 1] = { key = value, label = value }
         end
-        table.insert(list, 1, { key = nil, label = allLabel })
+        if not noAll then
+            table.insert(list, 1, { key = nil, label = allLabel })
+        end
 
         for i, entry in ipairs(list) do
             local item = items[i]
