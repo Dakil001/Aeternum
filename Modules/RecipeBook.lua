@@ -1,0 +1,1292 @@
+local _, ns = ...
+
+-- Hauptmenüpunkt "Rezeptbuch".
+-- Zeigt alle hinterlegten Rezepte (lua\Recipes.lua) je Beruf. Spieler markieren per Klick, welche
+-- Rezepte sie können. Die Markierungen werden gespeichert (AeternumDB.recipeBook) und über den
+-- Addon-Kanal an die Gilde verteilt. Gespeichert wird nur, was Spieler selbst markiert haben.
+--
+-- Nachrichten (Präfix wie Sync.lua, Typen werden dort über RegisterHandler zugestellt):
+--   RBK|name|ts|idx|total|ids   Rezeptliste eines Spielers (IDs base36, kommagetrennt, in Teilen)
+--   RBHELLO|ver|maxTs           (GUILD) "mein neuester Stand" beim Login
+--   RBHAVE|maxTs                (WHISPER) Antwort: ich habe Neueres
+--   RBSYNC|sinceTs              (WHISPER) bitte alles seit sinceTs schicken
+--   RBREQ|1                     (GUILD) falls noch gar nichts vorhanden ist
+
+ns.RecipeBook = ns.RecipeBook or {}
+local RB = ns.RecipeBook
+
+local PROTOCOL_VERSION = 1
+local MAX_MESSAGE_BYTES = 255
+local MAX_CHUNKS = 12
+local MAX_IDS = 600
+local MAX_ID_VALUE = 99999999
+local FUTURE_TS_TOLERANCE = 300
+local BROADCAST_DELAY = 5
+local REQ_COOLDOWN = 60
+local MAX_SYNC_RECORDS = 25
+
+local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+-- ---------------------------------------------------------------------------
+-- Daten
+
+local function Now()
+    return type(time) == "function" and time() or 0
+end
+
+local function Store()
+    if type(AeternumDB) ~= "table" then
+        AeternumDB = {}
+    end
+    if type(AeternumDB.recipeBook) ~= "table" then
+        AeternumDB.recipeBook = {}
+    end
+    return AeternumDB.recipeBook
+end
+
+local function OwnName()
+    return ns:GetOwnName() or ""
+end
+
+local function ToBase36(n)
+    if n == 0 then
+        return "0"
+    end
+    local s = ""
+    while n > 0 do
+        local r = n % 36
+        s = DIGITS:sub(r + 1, r + 1) .. s
+        n = (n - r) / 36
+    end
+    return s
+end
+
+local function SortedIds(set)
+    local list = {}
+    for id, on in pairs(set) do
+        if on and type(id) == "number" then
+            list[#list + 1] = id
+        end
+    end
+    table.sort(list)
+    return list
+end
+
+local function MaxTimestamp()
+    local maxTs = 0
+    for _, rec in pairs(Store()) do
+        if type(rec) == "table" then
+            local ts = tonumber(rec.t) or 0
+            if ts > maxTs then
+                maxTs = ts
+            end
+        end
+    end
+    return maxTs
+end
+
+function RB:IsKnown(name, id)
+    local rec = Store()[name]
+    return type(rec) == "table" and type(rec.ids) == "table" and rec.ids[id] == true
+end
+
+function RB:IsKnownByMe(id)
+    return self:IsKnown(OwnName(), id)
+end
+
+-- Liste aller Spieler (Namen), die ein Rezept können.
+function RB:GetCrafters(id)
+    local list = {}
+    for name, rec in pairs(Store()) do
+        if type(rec) == "table" and type(rec.ids) == "table" and rec.ids[id] == true then
+            list[#list + 1] = name
+        end
+    end
+    table.sort(list)
+    return list
+end
+
+-- Anzahl der Rezepte einer Kategorie (Beruf), die ein Spieler kann.
+function RB:CountKnownIn(name, category)
+    local rec = Store()[name]
+    local section = type(ns.Recipes) == "table" and ns.Recipes[category] or nil
+    if type(rec) ~= "table" or type(rec.ids) ~= "table" or type(section) ~= "table" then
+        return 0
+    end
+    local n = 0
+    for id in pairs(section) do
+        if type(id) == "number" and rec.ids[id] then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+function RB:CountKnownByMe(ids)
+    local own = Store()[OwnName()]
+    local n = 0
+    if type(own) == "table" and type(own.ids) == "table" then
+        for _, id in ipairs(ids) do
+            if own.ids[id] then
+                n = n + 1
+            end
+        end
+    end
+    return n
+end
+
+-- Beruf-Prüfung: Markieren darf nur, wer den Beruf selbst hat (laut Berufsliste des eigenen Charakters,
+-- die ns.Professions in AeternumDB.craftCache pflegt).
+local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering" }
+
+local function CategoryOf(id)
+    if type(ns.Recipes) == "table" then
+        for _, key in ipairs(PROFESSION_KEYS) do
+            local section = ns.Recipes[key]
+            if type(section) == "table" and section[id] then
+                return key
+            end
+        end
+    end
+    return nil
+end
+
+function RB:HasProfession(key)
+    local cache = type(AeternumDB) == "table" and AeternumDB.craftCache or nil
+    local rec = type(cache) == "table" and cache[OwnName()] or nil
+    return type(rec) == "table" and type(rec.profs) == "table" and rec.profs[key] ~= nil
+end
+
+function RB:CanMark(id)
+    local key = CategoryOf(id)
+    return key ~= nil and self:HasProfession(key)
+end
+
+-- ---------------------------------------------------------------------------
+-- Senden
+
+local function BuildMessages(name, rec)
+    if type(rec) ~= "table" or type(rec.ids) ~= "table" or name == "" then
+        return nil
+    end
+    local ts = math.floor(tonumber(rec.t) or 0)
+    if ts <= 0 then
+        return nil
+    end
+    local worstHeader = string.format("RBK|%s|%d|%d|%d|", name, ts, MAX_CHUNKS, MAX_CHUNKS)
+    local budget = MAX_MESSAGE_BYTES - #worstHeader
+    if budget < 20 then
+        return nil
+    end
+
+    local bodies, current = {}, ""
+    local count = 0
+    for _, id in ipairs(SortedIds(rec.ids)) do
+        if id > 0 and id <= MAX_ID_VALUE and count < MAX_IDS then
+            local token = ToBase36(id)
+            local piece = current == "" and token or ("," .. token)
+            if #current + #piece > budget then
+                bodies[#bodies + 1] = current
+                current = token
+            else
+                current = current .. piece
+            end
+            count = count + 1
+        end
+    end
+    bodies[#bodies + 1] = current -- kann leer sein (alles abgewählt)
+    while #bodies > MAX_CHUNKS do
+        bodies[#bodies] = nil
+    end
+
+    local messages = {}
+    for idx, body in ipairs(bodies) do
+        messages[#messages + 1] = string.format("RBK|%s|%d|%d|%d|%s", name, ts, idx, #bodies, body)
+    end
+    return messages
+end
+
+local function SendRecord(name, rec, channel, target)
+    local messages = BuildMessages(name, rec)
+    if not messages or not ns.Sync then
+        return
+    end
+    for _, message in ipairs(messages) do
+        ns.Sync:Enqueue(message, channel, target)
+    end
+end
+
+local broadcastPending = false
+
+local function BroadcastOwn()
+    local own = OwnName()
+    local rec = own ~= "" and Store()[own] or nil
+    if type(rec) == "table" then
+        SendRecord(own, rec, "GUILD")
+    end
+end
+
+local function ScheduleBroadcast()
+    if broadcastPending or not ns.Sync then
+        return
+    end
+    broadcastPending = true
+    ns.Sync:After(BROADCAST_DELAY, function()
+        broadcastPending = false
+        BroadcastOwn()
+    end)
+end
+
+-- Eigene Markierung setzen / entfernen.
+function RB:SetKnown(id, known)
+    local own = OwnName()
+    if own == "" or type(id) ~= "number" then
+        return
+    end
+    if known and not self:CanMark(id) then
+        return -- ohne den Beruf kann man das Rezept nie herstellen
+    end
+    local store = Store()
+    local rec = store[own]
+    if type(rec) ~= "table" then
+        rec = { t = 0, ids = {} }
+        store[own] = rec
+    end
+    if type(rec.ids) ~= "table" then
+        rec.ids = {}
+    end
+    rec.ids[id] = known and true or nil
+    rec.t = math.max(Now(), (tonumber(rec.t) or 0) + 1)
+    ScheduleBroadcast()
+    ns:NotifySyncUpdated()
+end
+
+-- Mehrere Markierungen auf einmal (eine Meldung an die Gilde statt vieler).
+function RB:SetKnownMany(ids, known)
+    local own = OwnName()
+    if own == "" or type(ids) ~= "table" or #ids == 0 then
+        return
+    end
+    local store = Store()
+    local rec = store[own]
+    if type(rec) ~= "table" then
+        rec = { t = 0, ids = {} }
+        store[own] = rec
+    end
+    if type(rec.ids) ~= "table" then
+        rec.ids = {}
+    end
+    for _, id in ipairs(ids) do
+        if type(id) == "number" and (not known or self:CanMark(id)) then
+            rec.ids[id] = known and true or nil
+        end
+    end
+    rec.t = math.max(Now(), (tonumber(rec.t) or 0) + 1)
+    ScheduleBroadcast()
+    ns:NotifySyncUpdated()
+end
+
+-- ---------------------------------------------------------------------------
+-- Empfangen
+
+local buffers = {}
+local reqCooldowns = {}
+local collectingHave = false
+local helloSinceTs = 0
+local bestHaveTs = 0
+local bestHaveSender = nil
+
+local function ParseIds(bodies)
+    local set, count = {}, 0
+    for _, body in pairs(bodies) do
+        if type(body) == "string" then
+            for token in body:gmatch("[^,]+") do
+                if token:match("^[0-9a-z]+$") and #token <= 6 then
+                    local id = tonumber(token, 36)
+                    if id and id > 0 and id <= MAX_ID_VALUE and not set[id] then
+                        count = count + 1
+                        if count > MAX_IDS then
+                            return set
+                        end
+                        set[id] = true
+                    end
+                end
+            end
+        end
+    end
+    return set
+end
+
+local function HandleRbk(parts, channel, shortSender)
+    local rawName = parts[2]
+    local ts = tonumber(parts[3])
+    local idx = tonumber(parts[4])
+    local total = tonumber(parts[5])
+    local body = parts[6] or ""
+    if type(rawName) ~= "string" or not ts or not idx or not total then
+        return
+    end
+    ts, idx, total = math.floor(ts), math.floor(idx), math.floor(total)
+    if ts <= 0 or total < 1 or total > MAX_CHUNKS or idx < 1 or idx > total then
+        return
+    end
+    local now = Now()
+    if now > 0 and ts > now + FUTURE_TS_TOLERANCE then
+        return
+    end
+
+    local name = ns:ResolveGuildMemberName(rawName)
+    if not name or name == OwnName() then
+        return
+    end
+    if channel ~= "WHISPER" then
+        -- Öffentliche Meldungen dürfen nur den eigenen Stand des Absenders enthalten.
+        local senderName = ns:ResolveGuildMemberName(shortSender) or shortSender
+        if senderName ~= name then
+            return
+        end
+    end
+
+    local rec = Store()[name]
+    if type(rec) == "table" and (tonumber(rec.t) or 0) >= ts then
+        return
+    end
+
+    local buf = buffers[name]
+    if buf and buf.ts > ts then
+        return
+    end
+    if not buf or buf.ts ~= ts or buf.total ~= total then
+        buf = { ts = ts, total = total, parts = {}, got = 0 }
+        buffers[name] = buf
+    end
+    if buf.parts[idx] == nil then
+        buf.parts[idx] = body
+        buf.got = buf.got + 1
+    end
+    if buf.got >= buf.total then
+        buffers[name] = nil
+        Store()[name] = { t = ts, ids = ParseIds(buf.parts) }
+        ns:NotifySyncUpdated()
+    end
+end
+
+local function HandleRbHello(parts, _, _, sender)
+    local ver = tonumber(parts[2])
+    local incoming = tonumber(parts[3])
+    if ver ~= PROTOCOL_VERSION or not incoming or incoming < 0 then
+        return
+    end
+    local localMax = MaxTimestamp()
+    if localMax > incoming then
+        ns.Sync:Enqueue(string.format("RBHAVE|%d", localMax), "WHISPER", sender)
+    end
+end
+
+local function HandleRbHave(parts, channel, _, sender)
+    if not collectingHave or channel ~= "WHISPER" then
+        return
+    end
+    local peer = tonumber(parts[2])
+    if peer and peer > bestHaveTs then
+        bestHaveTs = peer
+        bestHaveSender = sender
+    end
+end
+
+local function HandleRbSync(parts, channel, _, sender)
+    if channel ~= "WHISPER" then
+        return
+    end
+    local since = tonumber(parts[2])
+    if not since or since < 0 then
+        return
+    end
+    local outgoing = {}
+    for rawName, rec in pairs(Store()) do
+        local name = ns:ResolveGuildMemberName(rawName)
+        if name and type(rec) == "table" and (tonumber(rec.t) or 0) > since then
+            outgoing[#outgoing + 1] = { name = name, rec = rec, t = tonumber(rec.t) or 0 }
+        end
+    end
+    table.sort(outgoing, function(a, b)
+        if a.t ~= b.t then
+            return a.t < b.t
+        end
+        return a.name < b.name
+    end)
+    for i, item in ipairs(outgoing) do
+        if i > MAX_SYNC_RECORDS then
+            break
+        end
+        SendRecord(item.name, item.rec, "WHISPER", sender)
+    end
+end
+
+local function HandleRbReq(_, _, shortSender, sender)
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    if (reqCooldowns[shortSender] or 0) > now then
+        return
+    end
+    reqCooldowns[shortSender] = now + REQ_COOLDOWN
+    ns.Sync:After(math.random(2, 10), function()
+        local own = OwnName()
+        local rec = own ~= "" and Store()[own] or nil
+        if type(rec) == "table" then
+            SendRecord(own, rec, "WHISPER", sender)
+        end
+    end)
+end
+
+function RB:Init()
+    if self.initialized then
+        return
+    end
+    self.initialized = true
+    Store()
+
+    ns.Sync:RegisterHandler("RBK", HandleRbk)
+    ns.Sync:RegisterHandler("RBHELLO", HandleRbHello)
+    ns.Sync:RegisterHandler("RBHAVE", HandleRbHave)
+    ns.Sync:RegisterHandler("RBSYNC", HandleRbSync)
+    ns.Sync:RegisterHandler("RBREQ", HandleRbReq)
+
+    ns.Sync:After(math.random(10, 20), function()
+        BroadcastOwn()
+
+        local localMax = MaxTimestamp()
+        collectingHave = true
+        helloSinceTs = localMax
+        bestHaveTs = localMax
+        bestHaveSender = nil
+        ns.Sync:Enqueue(string.format("RBHELLO|%d|%d", PROTOCOL_VERSION, localMax), "GUILD")
+
+        ns.Sync:After(2.0, function()
+            collectingHave = false
+            if bestHaveSender then
+                ns.Sync:Enqueue(string.format("RBSYNC|%d", helloSinceTs), "WHISPER", bestHaveSender)
+                bestHaveSender = nil
+            elseif localMax == 0 then
+                ns.Sync:Enqueue("RBREQ|1", "GUILD")
+            end
+        end)
+    end)
+end
+
+-- ---------------------------------------------------------------------------
+-- Oberfläche
+
+local WHITE = "Interface\\Buttons\\WHITE8x8"
+local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
+local ROW_H = 42
+
+local CATEGORIES = {
+    { key = "enchanting",     label = "Verzauberkunst" },
+    { key = "blacksmithing",  label = "Schmiedekunst" },
+    { key = "leatherworking", label = "Lederverarbeitung" },
+    { key = "alchemy",        label = "Alchemie" },
+    { key = "tailoring",      label = "Schneiderei" },
+    { key = "engineering",    label = "Ingenieurskunst" },
+    { key = "npc",            label = "NPC", icon = "Interface\\Icons\\INV_Misc_Note_01" },
+}
+
+local rootFrame, scrollFrame, scrollChild, statusText, emptyText, searchBox, onlyMineBtn, manageBtn
+local headerCheck, headerCheckMark, headerName
+local shownList = {}
+local manageMode = false
+local headerAllMarked = false
+local categoryButtons = {}
+local rowPool = {}
+local selectedCategory = "enchanting"
+local searchQuery = ""
+local onlyMine = false
+local crafterFilter = nil
+local showAllBtn, headerCrafters, headerZone, headerRowFrame
+
+local function IconFor(id, kind)
+    local icon
+    if kind == "item" then
+        if type(GetItemIcon) == "function" then
+            icon = GetItemIcon(id)
+        end
+        if not icon and C_Item and type(C_Item.GetItemIconByID) == "function" then
+            icon = C_Item.GetItemIconByID(id)
+        end
+    else
+        if type(GetSpellTexture) == "function" then
+            icon = GetSpellTexture(id)
+        end
+        if not icon and C_Spell and type(C_Spell.GetSpellTexture) == "function" then
+            icon = C_Spell.GetSpellTexture(id)
+        end
+    end
+    return icon or QUESTION
+end
+
+local function BuildLink(id, kind, name)
+    name = name or tostring(id)
+    if kind == "item" then
+        if type(GetItemInfo) == "function" then
+            local _, link = GetItemInfo(id)
+            if type(link) == "string" and link ~= "" then
+                return link
+            end
+        end
+        return string.format("|cffffffff|Hitem:%d:0:0:0:0:0:0:0:0|h[%s]|h|r", id, name)
+    end
+    local link
+    if type(GetSpellLink) == "function" then
+        link = GetSpellLink(id)
+    end
+    if not link and C_Spell and type(C_Spell.GetSpellLink) == "function" then
+        link = C_Spell.GetSpellLink(id)
+    end
+    if type(link) == "string" and link ~= "" then
+        return link
+    end
+    return string.format("|cff71d5ff|Hspell:%d|h[%s]|h|r", id, name)
+end
+
+-- Qualität des Rezepts: bei Gegenständen der Gegenstand selbst, bei Verzauberungen die Formel
+-- (Feld "formula"). Ohne Formel-ID ist die Qualität unbekannt (kein Raten).
+local function QualityOf(entry)
+    local itemId
+    if entry.kind == "item" then
+        itemId = entry.id
+    elseif entry.formula then
+        itemId = entry.formula
+    end
+    if not itemId then
+        return nil
+    end
+    local quality
+    if C_Item and type(C_Item.GetItemQualityByID) == "function" then
+        quality = C_Item.GetItemQualityByID(itemId)
+    end
+    if not quality and type(GetItemInfo) == "function" then
+        quality = select(3, GetItemInfo(itemId))
+    end
+    if not quality and C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then
+        C_Item.RequestLoadItemDataByID(itemId) -- Antwort kommt über GET_ITEM_INFO_RECEIVED
+    end
+    return quality
+end
+
+local function QualityColor(quality)
+    if quality == nil then
+        return nil
+    end
+    if type(GetItemQualityColor) == "function" then
+        local r, g, b = GetItemQualityColor(quality)
+        if r then
+            return r, g, b
+        end
+    end
+    local c = _G.ITEM_QUALITY_COLORS and _G.ITEM_QUALITY_COLORS[quality]
+    if c then
+        return c.r, c.g, c.b
+    end
+    return nil
+end
+
+local function MakePanel(parent)
+    local panel = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    if type(panel.SetBackdrop) == "function" then
+        panel:SetBackdrop({
+            bgFile = WHITE,
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        panel:SetBackdropColor(0.09, 0.11, 0.10, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(panel, 0.09, 0.11, 0.10)
+        panel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+    end
+    return panel
+end
+
+local function StyleFlat(btn, active)
+    if active then
+        btn.bg:SetVertexColor(0.30, 0.34, 0.31, 1)
+        btn.bottomBorder:SetHeight(3)
+        btn.bottomBorder:SetVertexColor(0.66, 0.70, 0.58, 1)
+        btn.label:SetTextColor(0.93, 0.94, 0.89)
+    else
+        btn.bg:SetVertexColor(0.14, 0.17, 0.16, 1)
+        btn.bottomBorder:SetHeight(ns:PixelSize(btn.bottomBorder))
+        btn.bottomBorder:SetVertexColor(0.29, 0.33, 0.31, 0.80)
+        btn.label:SetTextColor(0.64, 0.67, 0.60)
+    end
+end
+
+local function MakeFlatButton(parent, text, width)
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(width, 24)
+    btn:RegisterForClicks("LeftButtonUp")
+
+    btn.bg = btn:CreateTexture(nil, "BACKGROUND")
+    btn.bg:SetTexture(WHITE)
+    btn.bg:SetAllPoints(btn)
+
+    local function BorderLine()
+        local t = btn:CreateTexture(nil, "BORDER")
+        t:SetTexture(WHITE)
+        t:SetVertexColor(0.29, 0.33, 0.31, 0.80)
+        return t
+    end
+    local top = BorderLine()
+    local px = ns:PixelSize(top)
+    top:SetHeight(px)
+    top:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
+    top:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
+    local left = BorderLine()
+    left:SetWidth(px)
+    left:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
+    left:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
+    local right = BorderLine()
+    right:SetWidth(px)
+    right:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
+    right:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
+
+    btn.bottomBorder = btn:CreateTexture(nil, "BORDER")
+    btn.bottomBorder:SetTexture(WHITE)
+    btn.bottomBorder:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
+    btn.bottomBorder:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
+
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE)
+    hl:SetVertexColor(1, 1, 1, 0.08)
+    hl:SetAllPoints(btn)
+
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    btn.label:SetText(text)
+    return btn
+end
+
+-- Liste der Rezepte der gewählten Kategorie (gefiltert, nach Namen sortiert).
+local function BuildEntries()
+    local section
+    if selectedCategory == "npc" then
+        section = ns.NPCEnchants
+    else
+        section = type(ns.Recipes) == "table" and ns.Recipes[selectedCategory] or nil
+    end
+    local all, filtered = {}, {}
+    if type(section) ~= "table" then
+        return all, filtered
+    end
+    local q = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$") or "")
+    for id, entry in pairs(section) do
+        if type(id) == "number" and type(entry) == "table" then
+            local name = entry.nameDE or tostring(id)
+            local item = { id = id, name = name, kind = entry.kind or "spell", formula = entry.formula, npc = entry.npc, zone = entry.zone, lower = ns:LowerUTF8(name) }
+            all[#all + 1] = item
+            local matches = (q == "") or item.lower:find(q, 1, true) ~= nil
+            if matches and crafterFilter and not RB:IsKnown(crafterFilter, id) then
+                matches = false
+            end
+            if matches and (not (onlyMine and RB:HasProfession(selectedCategory)) or RB:IsKnownByMe(id)) then
+                filtered[#filtered + 1] = item
+            end
+        end
+    end
+    table.sort(filtered, function(a, b)
+        if a.lower ~= b.lower then
+            return a.lower < b.lower
+        end
+        return a.id < b.id
+    end)
+    return all, filtered
+end
+
+local function ShowRowTooltip(row)
+    local id, kind = row.entryId, row.entryKind
+    if not id then
+        return
+    end
+    GameTooltip:SetOwner(row, "ANCHOR_LEFT")
+    local ok = pcall(GameTooltip.SetHyperlink, GameTooltip, (kind == "item" and "item:" or "spell:") .. tostring(id))
+    if not ok or GameTooltip:NumLines() == 0 then
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine(row.entryName or tostring(id), 1, 1, 1)
+    end
+
+    local crafters = RB:GetCrafters(id)
+    local roster = ns:GetRoster()
+    local online = roster and roster.online or {}
+    local classes = roster and roster.class or {}
+    if #crafters > 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(string.format("Können es (%d):", #crafters), 1, 0.82, 0)
+        for i, name in ipairs(crafters) do
+            if i > 15 then
+                GameTooltip:AddLine(string.format("… und %d weitere", #crafters - 15), 0.64, 0.67, 0.60)
+                break
+            end
+            local r, g, b = ns:GetClassColor(classes[name], nil, 1, 1, 1)
+            if online[name] then
+                GameTooltip:AddDoubleLine(name, "online", r, g, b, 0.40, 0.87, 0.40)
+            else
+                GameTooltip:AddLine(name, r, g, b)
+            end
+        end
+    end
+    GameTooltip:AddLine(" ")
+    if manageMode then
+        GameTooltip:AddLine("Klick: als gelernt markieren / entfernen", 0.64, 0.67, 0.60)
+    elseif selectedCategory ~= "npc" then
+        GameTooltip:AddLine("Klick: Handwerker anzeigen", 0.64, 0.67, 0.60)
+    end
+    GameTooltip:AddLine("Shift-Klick: im Chat verlinken", 0.64, 0.67, 0.60)
+    GameTooltip:Show()
+end
+
+local RefreshList
+
+local function GetRow(index)
+    local row = rowPool[index]
+    if row then
+        return row
+    end
+    row = CreateFrame("Button", nil, scrollChild)
+    row:SetHeight(ROW_H)
+    row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -((index - 1) * ROW_H))
+    row:SetPoint("TOPRIGHT", scrollChild, "TOPRIGHT", 0, -((index - 1) * ROW_H))
+    row:RegisterForClicks("LeftButtonUp")
+
+    row.bg = row:CreateTexture(nil, "BACKGROUND")
+    row.bg:SetTexture(WHITE)
+    row.bg:SetAllPoints(row)
+
+    local sep = row:CreateTexture(nil, "BORDER")
+    sep:SetTexture(WHITE)
+    sep:SetVertexColor(0.55, 0.60, 0.52, 0.28)
+    sep:SetHeight(ns:PixelSize(sep))
+    sep:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+    sep:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
+
+    local hl = row:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE)
+    hl:SetVertexColor(0.66, 0.70, 0.58, 0.12)
+    hl:SetAllPoints(row)
+
+    row.check = row:CreateTexture(nil, "ARTWORK")
+    row.check:SetSize(26, 26)
+    row.check:SetPoint("LEFT", row, "LEFT", 8, 0)
+    row.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
+
+    row.checkMark = row:CreateTexture(nil, "OVERLAY")
+    row.checkMark:SetSize(26, 26)
+    row.checkMark:SetPoint("CENTER", row.check, "CENTER", 0, 0)
+    row.checkMark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+
+    row.iconBorder = row:CreateTexture(nil, "ARTWORK")
+    row.iconBorder:SetTexture(WHITE)
+    row.iconBorder:SetSize(34, 34)
+    row.iconBorder:SetPoint("LEFT", row, "LEFT", 42, 0)
+
+    row.icon = row:CreateTexture(nil, "OVERLAY")
+    row.icon:SetSize(30, 30)
+    row.icon:SetPoint("CENTER", row.iconBorder, "CENTER", 0, 0)
+    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+
+    row.crafters = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    row.crafters:SetPoint("RIGHT", row, "RIGHT", -12, 0)
+    row.crafters:SetWidth(170)
+    row.crafters:SetJustifyH("RIGHT")
+
+    row.zone = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    row.zone:SetPoint("RIGHT", row, "RIGHT", -12, 0)
+    row.zone:SetWidth(150)
+    row.zone:SetJustifyH("RIGHT")
+    row.zone:SetWordWrap(false)
+
+    row.knownTex = row:CreateTexture(nil, "ARTWORK")
+    row.knownTex:SetSize(18, 18)
+    row.knownTex:SetPoint("RIGHT", row.crafters, "LEFT", -6, 0)
+    row.knownTex:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+
+    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.name:SetPoint("LEFT", row.icon, "RIGHT", 10, 0)
+    row.name:SetPoint("RIGHT", row.knownTex, "LEFT", -6, 0)
+    row.name:SetJustifyH("LEFT")
+    row.name:SetWordWrap(false)
+
+    row:SetScript("OnEnter", ShowRowTooltip)
+    row:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    row:SetScript("OnClick", function(self)
+        if not self.entryId then
+            return
+        end
+        if IsShiftKeyDown() then
+            if type(ChatEdit_InsertLink) == "function" then
+                ChatEdit_InsertLink(BuildLink(self.entryId, self.entryKind, self.entryName))
+            end
+            return
+        end
+        if not manageMode then
+            if ns.CraftersShowRecipe and selectedCategory ~= "npc" then
+                GameTooltip:Hide()
+                ns.CraftersShowRecipe(self.entryId, selectedCategory, self.entryName)
+            end
+            return
+        end
+        if not RB:IsKnownByMe(self.entryId) and not RB:CanMark(self.entryId) then
+            return
+        end
+        RB:SetKnown(self.entryId, not RB:IsKnownByMe(self.entryId))
+        RefreshList()
+        if GameTooltip:IsOwned(self) then
+            ShowRowTooltip(self)
+        end
+    end)
+
+    rowPool[index] = row
+    return row
+end
+
+RefreshList = function()
+    if not rootFrame then
+        return
+    end
+    for _, btn in ipairs(categoryButtons) do
+        StyleFlat(btn, btn.categoryKey == selectedCategory)
+    end
+    local hasProfForFilter = RB:HasProfession(selectedCategory)
+    StyleFlat(onlyMineBtn, onlyMine and hasProfForFilter)
+    onlyMineBtn:SetAlpha(hasProfForFilter and 1 or 0.4)
+    local filterActive = crafterFilter ~= nil or (onlyMine and hasProfForFilter) or (searchQuery or "") ~= ""
+    StyleFlat(showAllBtn, not filterActive)
+
+    local isNpc = selectedCategory == "npc"
+    headerCrafters:SetText(isNpc and "NPC" or "Handwerker")
+    headerCrafters:ClearAllPoints()
+    headerCrafters:SetPoint("RIGHT", headerRowFrame, "RIGHT", isNpc and -172 or -12, 0)
+    headerZone:SetShown(isNpc)
+
+    local all, list = BuildEntries()
+    local hasProf = RB:HasProfession(selectedCategory)
+    shownList = list
+    local allMarked = #list > 0
+    for _, item in ipairs(list) do
+        if not RB:IsKnownByMe(item.id) then
+            allMarked = false
+            break
+        end
+    end
+    if not hasProf then
+        manageMode = false
+    end
+    manageBtn:SetAlpha(hasProf and 1 or 0.4)
+    StyleFlat(manageBtn, manageMode)
+    headerAllMarked = allMarked
+    headerCheck:SetShown(manageMode)
+    headerCheckMark:SetShown(manageMode and allMarked)
+    headerName:ClearAllPoints()
+    headerName:SetPoint("LEFT", headerCheck:GetParent(), "LEFT", manageMode and 44 or 10, 0)
+    local ids = {}
+    for _, item in ipairs(all) do
+        ids[#ids + 1] = item.id
+    end
+    local mine = RB:CountKnownByMe(ids)
+
+    local label = selectedCategory
+    for _, cat in ipairs(CATEGORIES) do
+        if cat.key == selectedCategory then
+            label = cat.label
+        end
+    end
+    local statusLine
+    if filterActive then
+        statusLine = string.format("%s: %d von %d Rezepten", label, #list, #all)
+    else
+        statusLine = string.format("%s: %d Rezepte", label, #all)
+    end
+    if hasProf then
+        statusLine = statusLine .. string.format(" · Du kannst: %d", mine)
+    end
+    if crafterFilter then
+        local roster0 = ns:GetRoster()
+        local cls = roster0 and roster0.class and roster0.class[crafterFilter] or nil
+        local cr, cg, cb = ns:GetClassColor(cls, nil, 1, 1, 1)
+        statusLine = string.format("Handwerker: |cff%02x%02x%02x%s|r  |  %s", math.floor(cr * 255 + 0.5),
+            math.floor(cg * 255 + 0.5), math.floor(cb * 255 + 0.5), crafterFilter, statusLine)
+    end
+    ns.UI:SetHeaderStats("recipebook", statusLine)
+
+    local roster = ns:GetRoster()
+    local online = roster and roster.online or {}
+
+    for _, row in ipairs(rowPool) do
+        row:Hide()
+    end
+    for index, item in ipairs(list) do
+        local row = GetRow(index)
+        local known = RB:IsKnownByMe(item.id)
+        row.entryId, row.entryKind, row.entryName = item.id, item.kind, item.name
+        row.icon:SetTexture(IconFor(item.id, item.kind))
+        row.name:SetText(item.name)
+        local qr, qg, qb = QualityColor(QualityOf(item))
+        if qr then
+            row.name:SetTextColor(qr, qg, qb)
+            row.iconBorder:SetVertexColor(qr, qg, qb, 1)
+        else
+            row.name:SetTextColor(0.87, 0.89, 0.83)
+            row.iconBorder:SetVertexColor(0.29, 0.33, 0.31, 1)
+        end
+        row.check:SetShown(manageMode)
+        row.checkMark:SetShown(manageMode and known)
+        row.knownTex:SetShown(known and not manageMode)
+        row.iconBorder:ClearAllPoints()
+        row.iconBorder:SetPoint("LEFT", row, "LEFT", manageMode and 42 or 10, 0)
+        row.bg:SetVertexColor(0.30, 0.55, 0.30, known and 0.12 or 0)
+
+        local crafters = RB:GetCrafters(item.id)
+        local onlineCount = 0
+        for _, name in ipairs(crafters) do
+            if online[name] then
+                onlineCount = onlineCount + 1
+            end
+        end
+        row.crafters:ClearAllPoints()
+        row.crafters:SetPoint("RIGHT", row, "RIGHT", isNpc and -172 or -12, 0)
+        row.crafters:SetWidth(isNpc and 250 or 170)
+        row.zone:SetShown(isNpc)
+        if isNpc then
+            if type(item.zone) == "string" and item.zone ~= "" then
+                row.zone:SetText(item.zone)
+                row.zone:SetTextColor(0.87, 0.89, 0.83)
+            else
+                row.zone:SetText("?")
+                row.zone:SetTextColor(0.50, 0.52, 0.48)
+            end
+            if type(item.npc) == "string" and item.npc ~= "" then
+                row.crafters:SetText(item.npc)
+                row.crafters:SetTextColor(0.87, 0.89, 0.83)
+            else
+                row.crafters:SetText("?")
+                row.crafters:SetTextColor(0.50, 0.52, 0.48)
+            end
+        elseif #crafters == 0 then
+            row.crafters:SetText("Keine Handwerker vorhanden")
+            row.crafters:SetTextColor(0.50, 0.52, 0.48)
+        else
+            row.crafters:SetText(string.format("%d Handwerker · %d online", #crafters, onlineCount))
+            row.crafters:SetTextColor(onlineCount > 0 and 0.45 or 0.75, onlineCount > 0 and 0.90 or 0.78, onlineCount > 0 and 0.45 or 0.70)
+        end
+        row:Show()
+    end
+    scrollChild:SetHeight(math.max(1, #list * ROW_H))
+
+    if #list == 0 then
+        if #all == 0 then
+            emptyText:SetText("Für diesen Beruf sind noch keine Rezepte hinterlegt.")
+        else
+            emptyText:SetText("Keine Treffer.")
+        end
+        emptyText:Show()
+    else
+        emptyText:Hide()
+    end
+end
+
+local function Build(parent)
+    rootFrame = parent
+
+    -- Handwerker-Filter gilt nur für den aktuellen Besuch: beim Verlassen des Rezeptbuchs entfernen.
+    parent:HookScript("OnHide", function()
+        crafterFilter = nil
+    end)
+
+    -- Berufe
+    local x = 0
+    for _, cat in ipairs(CATEGORIES) do
+        local btn = MakeFlatButton(parent, cat.label, 100)
+        local meta = type(ns.ProfessionMeta) == "table" and ns.ProfessionMeta[cat.key] or nil
+        btn.icon = btn:CreateTexture(nil, "ARTWORK")
+        btn.icon:SetSize(16, 16)
+        btn.icon:SetPoint("LEFT", btn, "LEFT", 8, 0)
+        btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        btn.icon:SetTexture(cat.icon or (meta and meta.icon) or QUESTION)
+        btn.label:ClearAllPoints()
+        btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 6, 0)
+        btn:SetWidth(math.max(70, (btn.label:GetStringWidth() or 60) + 8 + 16 + 6 + 10))
+        btn:SetPoint("TOPLEFT", parent, "TOPLEFT", x, 0)
+        btn.categoryKey = cat.key
+        btn:SetScript("OnClick", function(self)
+            selectedCategory = self.categoryKey
+            local list = scrollFrame
+            if list then
+                list:SetVerticalScroll(0)
+            end
+            RefreshList()
+        end)
+        categoryButtons[#categoryButtons + 1] = btn
+        x = x + btn:GetWidth() + 4
+    end
+
+    -- Suche und Filter
+    local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -37)
+    searchLabel:SetText("Suche:")
+    searchLabel:SetTextColor(0.87, 0.89, 0.83)
+
+    searchBox = CreateFrame("EditBox", "AeternumRecipeBookSearchBox", parent, "InputBoxTemplate")
+    searchBox:SetSize(190, 24)
+    searchBox:SetPoint("LEFT", searchLabel, "RIGHT", 8, 0)
+    searchBox:SetAutoFocus(false)
+    searchBox:SetMaxLetters(50)
+    searchBox:SetScript("OnTextChanged", function(self)
+        searchQuery = self:GetText() or ""
+        RefreshList()
+    end)
+    searchBox:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+    end)
+
+    onlyMineBtn = MakeFlatButton(parent, "Nur meine", 90)
+    onlyMineBtn:SetPoint("LEFT", searchBox, "RIGHT", 10, 0)
+    onlyMineBtn:SetScript("OnClick", function()
+        if not RB:HasProfession(selectedCategory) then
+            return
+        end
+        onlyMine = not onlyMine
+        RefreshList()
+    end)
+
+    manageBtn = MakeFlatButton(parent, "Verwalten", 90)
+    manageBtn:SetPoint("LEFT", onlyMineBtn, "RIGHT", 6, 0)
+    manageBtn:SetScript("OnClick", function()
+        if not RB:HasProfession(selectedCategory) then
+            return
+        end
+        manageMode = not manageMode
+        if manageMode then
+            -- beim Verwalten Handwerker-Filter und Suche zurücksetzen ("Nur meine" bleibt)
+            crafterFilter = nil
+            searchQuery = ""
+            searchBox:SetText("")
+            searchBox:ClearFocus()
+        end
+        RefreshList()
+    end)
+    manageBtn:SetScript("OnEnter", function(self)
+        if RB:HasProfession(selectedCategory) then
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+            GameTooltip:AddLine("Rezepte markieren, die du herstellen kannst", 1, 1, 1)
+            GameTooltip:Show()
+        end
+    end)
+    manageBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    showAllBtn = MakeFlatButton(parent, "Alle anzeigen", 100)
+    showAllBtn:SetPoint("LEFT", manageBtn, "RIGHT", 6, 0)
+    StyleFlat(showAllBtn, false)
+    showAllBtn:SetScript("OnClick", function()
+        crafterFilter = nil
+        onlyMine = false
+        searchQuery = ""
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+        if scrollFrame then
+            scrollFrame:SetVerticalScroll(0)
+        end
+        RefreshList()
+    end)
+
+    -- Liste
+    local listPanel = MakePanel(parent)
+    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -66)
+    listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+
+    scrollFrame = CreateFrame("ScrollFrame", "AeternumRecipeBookScrollFrame", listPanel, "UIPanelScrollFrameTemplate")
+    local headerRow = CreateFrame("Frame", nil, listPanel)
+    headerRow:SetPoint("TOPLEFT", listPanel, "TOPLEFT", 6, -6)
+    headerRow:SetPoint("TOPRIGHT", listPanel, "TOPRIGHT", -28, -6)
+    headerRow:SetHeight(26)
+
+    local headerLine = headerRow:CreateTexture(nil, "BORDER")
+    headerLine:SetTexture(WHITE)
+    headerLine:SetVertexColor(0.55, 0.60, 0.52, 0.45)
+    headerLine:SetHeight(ns:PixelSize(headerLine))
+    headerLine:SetPoint("BOTTOMLEFT", headerRow, "BOTTOMLEFT", 0, 0)
+    headerLine:SetPoint("BOTTOMRIGHT", headerRow, "BOTTOMRIGHT", 0, 0)
+
+    -- Kästchen über der Markierungs-Spalte: alle angezeigten Rezepte markieren / entfernen
+    headerCheck = CreateFrame("Button", nil, headerRow)
+    headerCheck:SetSize(26, 26)
+    headerCheck:SetPoint("LEFT", headerRow, "LEFT", 8, 0)
+    headerCheck:RegisterForClicks("LeftButtonUp")
+    headerCheck:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
+    headerCheck:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
+    headerCheck:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
+    headerCheckMark = headerCheck:CreateTexture(nil, "OVERLAY")
+    headerCheckMark:SetAllPoints(headerCheck)
+    headerCheckMark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+    headerCheck:SetScript("OnClick", function()
+        if not manageMode or not RB:HasProfession(selectedCategory) then
+            return
+        end
+        local ids = {}
+        for _, item in ipairs(shownList) do
+            ids[#ids + 1] = item.id
+        end
+        RB:SetKnownMany(ids, not headerAllMarked)
+        RefreshList()
+    end)
+    headerCheck:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Alle angezeigten Rezepte markieren / entfernen", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    headerCheck:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    headerName = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerName:SetPoint("LEFT", headerRow, "LEFT", 10, 0)
+    headerName:SetText("Rezept")
+    headerName:SetTextColor(0.72, 0.77, 0.63)
+
+    headerRowFrame = headerRow
+    headerCrafters = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerCrafters:SetPoint("RIGHT", headerRow, "RIGHT", -12, 0)
+    headerCrafters:SetText("Handwerker")
+    headerCrafters:SetTextColor(0.72, 0.77, 0.63)
+
+    headerZone = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerZone:SetPoint("RIGHT", headerRow, "RIGHT", -12, 0)
+    headerZone:SetText("Ort")
+    headerZone:SetTextColor(0.72, 0.77, 0.63)
+    headerZone:Hide()
+
+    scrollFrame:SetPoint("TOPLEFT", listPanel, "TOPLEFT", 6, -34)
+    scrollFrame:SetPoint("BOTTOMRIGHT", listPanel, "BOTTOMRIGHT", -28, 6)
+    scrollFrame:EnableMouseWheel(true)
+    scrollFrame:SetScript("OnMouseWheel", function(self, delta)
+        local current = self:GetVerticalScroll() or 0
+        local maxScroll = self:GetVerticalScrollRange() or 0
+        local nextScroll = current - (delta * ROW_H * 3)
+        if nextScroll < 0 then
+            nextScroll = 0
+        elseif nextScroll > maxScroll then
+            nextScroll = maxScroll
+        end
+        self:SetVerticalScroll(nextScroll)
+    end)
+
+    scrollChild = CreateFrame("Frame", nil, scrollFrame)
+    scrollChild:SetSize(720, 1)
+    scrollFrame:SetScrollChild(scrollChild)
+    scrollFrame:SetScript("OnSizeChanged", function(_, width)
+        if width and width > 0 then
+            scrollChild:SetWidth(width)
+        end
+    end)
+
+    emptyText = listPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    emptyText:SetPoint("CENTER", listPanel, "CENTER", -10, 0)
+    emptyText:Hide()
+
+    local itemFrame = CreateFrame("Frame")
+    local itemRefreshPending = false
+    pcall(itemFrame.RegisterEvent, itemFrame, "GET_ITEM_INFO_RECEIVED")
+    itemFrame:SetScript("OnEvent", function()
+        if itemRefreshPending or not (rootFrame and rootFrame:IsVisible()) then
+            return
+        end
+        itemRefreshPending = true
+        local function Run()
+            itemRefreshPending = false
+            if rootFrame and rootFrame:IsVisible() then
+                RefreshList()
+            end
+        end
+        if C_Timer and type(C_Timer.After) == "function" then
+            C_Timer.After(0.4, Run)
+        else
+            Run()
+        end
+    end)
+
+    ns:RegisterSyncListener(function()
+        if rootFrame and rootFrame:IsVisible() then
+            RefreshList()
+        end
+    end)
+    ns:RegisterRosterListener(function()
+        if rootFrame and rootFrame:IsVisible() then
+            RefreshList()
+        end
+    end)
+
+    RefreshList()
+end
+
+local function OnShow()
+    RefreshList()
+end
+
+-- Rezeptbuch mit einer Kategorie öffnen (ohne Filter), z. B. "npc".
+function RB:ShowCategory(category)
+    for _, cat in ipairs(CATEGORIES) do
+        if cat.key == category then
+            selectedCategory = category
+        end
+    end
+    crafterFilter = nil
+    onlyMine = false
+    searchQuery = ""
+    if searchBox then
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+    end
+    if scrollFrame then
+        scrollFrame:SetVerticalScroll(0)
+    end
+    if ns.UI and type(ns.UI.SelectTab) == "function" then
+        ns.UI:SelectTab("recipebook")
+    end
+    RefreshList()
+end
+
+-- Nur die Rezepte eines Handwerkers anzeigen (Aufruf aus der Handwerker-Liste).
+function RB:ShowCrafter(name, category)
+    if type(name) ~= "string" or name == "" then
+        return
+    end
+    for _, cat in ipairs(CATEGORIES) do
+        if cat.key == category then
+            selectedCategory = category
+        end
+    end
+    crafterFilter = name
+    onlyMine = (name == OwnName())
+    searchQuery = ""
+    if searchBox then
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+    end
+    if scrollFrame then
+        scrollFrame:SetVerticalScroll(0)
+    end
+    if ns.UI and type(ns.UI.SelectTab) == "function" then
+        ns.UI:SelectTab("recipebook")
+    end
+    RefreshList()
+end
+
+ns:RegisterModule({
+    id = "recipebook",
+    title = "Rezeptbuch",
+    order = 21,
+    Build = Build,
+    OnShow = OnShow,
+})

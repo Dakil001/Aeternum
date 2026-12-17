@@ -80,6 +80,8 @@ end
 
 local ADDON_ICON_SIZE = 16
 local SKILL_W = 50
+local BOOK_W = 60
+local ACTION_SIZE = 18
 local TAB_W = 262
 local TAB_HEADER_H = 24
 
@@ -110,6 +112,7 @@ local addonHeaderBtn
 local skillHeaderText
 local bookHeaderText
 local twinkHeaderText
+local actionsHeaderText
 
 local tabPanel
 local tabButtons = {}
@@ -117,6 +120,9 @@ local tabOrder = {}
 
 local selectedProfession = nil
 local searchQuery = ""
+local recipeFilter = nil
+local recipeChip
+local onlineCheckW, maxCheckW, searchBoxW
 local classFilter = nil
 local sortKey = nil
 local sortAsc = true
@@ -137,6 +143,152 @@ local function WhisperPlayer(player)
     end
 end
 
+local function OpenRecipes(player)
+    if player and ns.RecipeBook and type(ns.RecipeBook.ShowCrafter) == "function" then
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+        ns.RecipeBook:ShowCrafter(player.name, player.entry and player.entry.profKey)
+    end
+end
+
+-- Fenster mit dem Namen zum Kopieren (Strg+C), z. B. für den Postversand.
+local mailPopup
+local function ShowMailPopup(name)
+    if type(name) ~= "string" or name == "" then
+        return
+    end
+    if not mailPopup then
+        local WHITE = "Interface\\Buttons\\WHITE8x8"
+        local f = CreateFrame("Frame", "AeternumMailNamePopup", UIParent)
+        f:SetSize(330, 150)
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
+        f:SetFrameStrata("FULLSCREEN_DIALOG")
+        f:SetFrameLevel(100)
+        f:SetToplevel(true)
+        f:EnableMouse(true)
+        f:SetMovable(true)
+        f:SetClampedToScreen(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+
+        local function Tex(parent, layer, r1, g1, b1, a1)
+            local t = parent:CreateTexture(nil, layer)
+            t:SetTexture(WHITE)
+            t:SetVertexColor(r1, g1, b1, a1 or 1)
+            return t
+        end
+        local function Border(parent, r1, g1, b1, a1)
+            local px = 1
+            local top = Tex(parent, "BORDER", r1, g1, b1, a1)
+            top:SetHeight(px); top:SetPoint("TOPLEFT"); top:SetPoint("TOPRIGHT")
+            local bot = Tex(parent, "BORDER", r1, g1, b1, a1)
+            bot:SetHeight(px); bot:SetPoint("BOTTOMLEFT"); bot:SetPoint("BOTTOMRIGHT")
+            local lft = Tex(parent, "BORDER", r1, g1, b1, a1)
+            lft:SetWidth(px); lft:SetPoint("TOPLEFT"); lft:SetPoint("BOTTOMLEFT")
+            local rgt = Tex(parent, "BORDER", r1, g1, b1, a1)
+            rgt:SetWidth(px); rgt:SetPoint("TOPRIGHT"); rgt:SetPoint("BOTTOMRIGHT")
+        end
+
+        -- Schatten und Hintergrund
+        local shadow = Tex(f, "BACKGROUND", 0, 0, 0, 0.55)
+        shadow:SetPoint("TOPLEFT", f, "TOPLEFT", -4, 4)
+        shadow:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 4, -4)
+        local bg = Tex(f, "BACKGROUND", 0.16, 0.19, 0.17, 1)
+        bg:SetAllPoints(f)
+        Border(f, 0.80, 0.84, 0.70, 1)
+
+        -- Kopfzeile
+        local header = CreateFrame("Frame", nil, f)
+        header:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+        header:SetPoint("TOPRIGHT", f, "TOPRIGHT", -1, -1)
+        header:SetHeight(32)
+        local headerBg = Tex(header, "BACKGROUND", 0.26, 0.31, 0.27, 1)
+        headerBg:SetAllPoints(header)
+        local accent = Tex(header, "ARTWORK", 1, 0.82, 0, 1)
+        accent:SetHeight(2)
+        accent:SetPoint("BOTTOMLEFT"); accent:SetPoint("BOTTOMRIGHT")
+        local icon = header:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(20, 20)
+        icon:SetPoint("LEFT", header, "LEFT", 10, 0)
+        icon:SetTexture("Interface\\Icons\\INV_Letter_15")
+        icon:SetTexCoord(0.06, 0.94, 0.06, 0.94)
+        local title = header:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+        title:SetPoint("LEFT", icon, "RIGHT", 8, 0)
+        title:SetText("Post senden an")
+        title:SetTextColor(1, 0.82, 0)
+
+        local x = CreateFrame("Button", nil, header)
+        x:SetSize(22, 22)
+        x:SetPoint("RIGHT", header, "RIGHT", -6, 0)
+        local xBg = Tex(x, "BACKGROUND", 0.14, 0.17, 0.16, 1)
+        xBg:SetAllPoints(x)
+        local xHl = Tex(x, "HIGHLIGHT", 0.85, 0.30, 0.30, 0.55)
+        xHl:SetAllPoints(x)
+        local xLabel = x:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        xLabel:SetPoint("CENTER", x, "CENTER", 0, 1)
+        xLabel:SetText("x")
+        xLabel:SetTextColor(0.93, 0.94, 0.89)
+        x:SetScript("OnClick", function() f:Hide() end)
+
+        -- Namensfeld
+        local boxFrame = CreateFrame("Frame", nil, f)
+        boxFrame:SetSize(290, 36)
+        boxFrame:SetPoint("TOP", header, "BOTTOM", 0, -16)
+        local boxBg = Tex(boxFrame, "BACKGROUND", 0.07, 0.09, 0.08, 1)
+        boxBg:SetAllPoints(boxFrame)
+        Border(boxFrame, 0.55, 0.60, 0.52, 1)
+
+        local eb = CreateFrame("EditBox", nil, boxFrame)
+        eb:SetPoint("TOPLEFT", boxFrame, "TOPLEFT", 8, -4)
+        eb:SetPoint("BOTTOMRIGHT", boxFrame, "BOTTOMRIGHT", -8, 4)
+        eb:SetFontObject("GameFontHighlightLarge")
+        eb:SetJustifyH("CENTER")
+        eb:SetAutoFocus(false)
+        eb:SetMaxLetters(60)
+        eb:SetScript("OnEscapePressed", function() f:Hide() end)
+        eb:SetScript("OnEnterPressed", function() f:Hide() end)
+        eb:SetScript("OnTextChanged", function(self)
+            if self.fixedText and self:GetText() ~= self.fixedText then
+                self:SetText(self.fixedText)
+                self:HighlightText()
+            end
+        end)
+        f.editBox = eb
+
+        local hint = f:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        hint:SetPoint("TOP", boxFrame, "BOTTOM", 0, -8)
+        hint:SetText("Strg+C zum Kopieren, dann im Briefkasten einfügen")
+        hint:SetTextColor(0.78, 0.82, 0.72)
+
+        -- Schließen-Button
+        local close = CreateFrame("Button", nil, f)
+        close:SetSize(110, 24)
+        close:SetPoint("BOTTOM", f, "BOTTOM", 0, 12)
+        local cBg = Tex(close, "BACKGROUND", 0.30, 0.34, 0.31, 1)
+        cBg:SetAllPoints(close)
+        Border(close, 0.66, 0.70, 0.58, 1)
+        local cHl = Tex(close, "HIGHLIGHT", 1, 1, 1, 0.12)
+        cHl:SetAllPoints(close)
+        local cLabel = close:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        cLabel:SetPoint("CENTER", close, "CENTER", 0, 0)
+        cLabel:SetText("Schließen")
+        cLabel:SetTextColor(0.93, 0.94, 0.89)
+        close:SetScript("OnClick", function() f:Hide() end)
+
+        if type(UISpecialFrames) == "table" then
+            table.insert(UISpecialFrames, "AeternumMailNamePopup")
+        end
+        mailPopup = f
+    end
+    mailPopup.editBox.fixedText = name
+    mailPopup.editBox:SetText(name)
+    mailPopup:Show()
+    mailPopup.editBox:SetFocus()
+    mailPopup.editBox:HighlightText()
+end
+
 local function ComputeLayout(availWidth)
     local w = (type(availWidth) == "number" and availWidth > 200) and availWidth or 560
     local nameW = math.floor(math.max(150, math.min(240, w * 0.30)))
@@ -148,6 +300,7 @@ local function ComputeLayout(availWidth)
         twinkX = twinkX,
         skillX = skillX,
         bookX = skillX + SKILL_W + 14,
+        actionsX = skillX + SKILL_W + 14 + BOOK_W + 10,
     }
 end
 
@@ -206,7 +359,7 @@ local function GetOrCreateRow(index)
     end)
     row.addonHit:SetScript("OnClick", function(_, button)
         if button == "LeftButton" then
-            WhisperPlayer(row.player)
+            OpenRecipes(row.player)
         end
     end)
 
@@ -216,12 +369,57 @@ local function GetOrCreateRow(index)
 
     row.skillText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     row.skillText:SetWidth(SKILL_W)
-    row.skillText:SetJustifyH("LEFT")
+    row.skillText:SetJustifyH("CENTER")
     row.skillText:SetWordWrap(false)
+
+    row.bookText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.bookText:SetWidth(BOOK_W)
+    row.bookText:SetJustifyH("CENTER")
+    row.bookText:SetWordWrap(false)
+
+    local function ActionButton(texture, tip, onClick, coord)
+        local b = CreateFrame("Button", nil, row)
+        b:SetSize(ACTION_SIZE, ACTION_SIZE)
+        b:RegisterForClicks("LeftButtonUp")
+        local tex = b:CreateTexture(nil, "ARTWORK")
+        tex:SetAllPoints(b)
+        tex:SetTexture(texture)
+        tex:SetTexCoord(unpack(coord or { 0.06, 0.94, 0.06, 0.94 }))
+        b.tex = tex
+        local hl = b:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints(b)
+        hl:SetTexture(texture)
+        hl:SetTexCoord(unpack(coord or { 0.06, 0.94, 0.06, 0.94 }))
+        hl:SetBlendMode("ADD")
+        hl:SetAlpha(0.5)
+        b:SetScript("OnClick", function()
+            if row.player then
+                onClick(row.player)
+            end
+        end)
+        b:SetScript("OnEnter", function(self)
+            if GameTooltip then
+                GameTooltip:SetOwner(self, "ANCHOR_TOP")
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine(tip, 1, 1, 1)
+                GameTooltip:Show()
+            end
+        end)
+        b:SetScript("OnLeave", function()
+            if GameTooltip then
+                GameTooltip:Hide()
+            end
+        end)
+        return b
+    end
+    row.whisperBtn = ActionButton("Interface\\GossipFrame\\GossipGossipIcon", "Anflüstern", WhisperPlayer, { 0, 1, 0, 1 })
+    row.mailBtn = ActionButton("Interface\\Icons\\INV_Letter_15", "Post senden", function(player)
+        ShowMailPopup(player.name)
+    end)
 
     row:SetScript("OnClick", function(self, button)
         if button == "LeftButton" then
-            WhisperPlayer(self.player)
+            OpenRecipes(self.player)
         end
     end)
 
@@ -276,7 +474,7 @@ local function GetOrCreateRow(index)
         else
             GameTooltip:AddLine("Status: Offline", 0.65, 0.65, 0.65)
         end
-        GameTooltip:AddLine("Linksklick zum Anflüstern", 0.72, 0.77, 0.63)
+        GameTooltip:AddLine("Linksklick: Rezepte im Rezeptbuch anzeigen", 0.72, 0.77, 0.63)
         GameTooltip:Show()
     end)
 
@@ -462,6 +660,9 @@ local function CollectFilteredEntries()
                 if needle ~= "" then
                     matches = ns:LowerUTF8(entry.name):find(needle, 1, true) ~= nil
                 end
+                if matches and recipeFilter then
+                    matches = ns.RecipeBook ~= nil and ns.RecipeBook:IsKnown(entry.name, recipeFilter.id)
+                end
                 if matches then
                     local player = {
                         name = entry.name,
@@ -551,6 +752,8 @@ local function UpdateHeaders(layout)
 
     bookHeaderText:ClearAllPoints()
     bookHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.bookX, 0)
+    actionsHeaderText:ClearAllPoints()
+    actionsHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.actionsX - 8, 0)
 
 end
 
@@ -774,6 +977,7 @@ local function RefreshList(resetScroll)
         ns.syncVersion or 0,
         ns.clubVersion or 0,
         tostring(selectedProfession),
+        recipeFilter and recipeFilter.id or "",
         searchQuery or "",
         onlineOnly and "1" or "0",
         maxSkillOnly and "1" or "0",
@@ -789,6 +993,15 @@ local function RefreshList(resetScroll)
 
     RefreshTabs(stats)
     UpdateHeaders(layout)
+    if recipeChip then
+        if recipeFilter then
+            recipeChip.label:SetText("Rezept: " .. recipeFilter.name .. " \195\151")
+            recipeChip:SetWidth(math.min(210, math.max(90, (recipeChip.label:GetStringWidth() or 80) + 20)))
+            recipeChip:Show()
+        else
+            recipeChip:Hide()
+        end
+    end
 
     local items = CollectFilteredEntries()
     local count = #items
@@ -847,6 +1060,25 @@ local function RefreshList(resetScroll)
             row.skillText:SetTextColor(0.55, 0.59, 0.50)
         end
 
+        local recipeCount = 0
+        if ns.RecipeBook and type(ns.RecipeBook.CountKnownIn) == "function" then
+            recipeCount = ns.RecipeBook:CountKnownIn(player.name, selectedProfession)
+        end
+        player.recipeCount = recipeCount
+        row.bookText:ClearAllPoints()
+        row.bookText:SetPoint("LEFT", row, "LEFT", layout.bookX, 0)
+        if recipeCount > 0 then
+            row.bookText:SetText(tostring(recipeCount))
+            row.bookText:SetTextColor(0.87, 0.89, 0.83)
+        else
+            row.bookText:SetText("-")
+            row.bookText:SetTextColor(0.55, 0.59, 0.50)
+        end
+        row.whisperBtn:ClearAllPoints()
+        row.whisperBtn:SetPoint("LEFT", row, "LEFT", layout.actionsX, 0)
+        row.mailBtn:ClearAllPoints()
+        row.mailBtn:SetPoint("LEFT", row.whisperBtn, "RIGHT", 8, 0)
+
         row:Show()
     end
 
@@ -882,6 +1114,37 @@ local function RefreshList(resetScroll)
             scrollFrame:SetVerticalScroll(maxScroll)
         end
     end
+end
+
+-- Handwerker anzeigen, die ein bestimmtes Rezept können (Aufruf aus dem Rezeptbuch).
+function ns.CraftersShowRecipe(id, category, name)
+    if type(id) ~= "number" or type(category) ~= "string" then
+        return
+    end
+    recipeFilter = { id = id, name = tostring(name or id) }
+    selectedProfession = category
+    ns:SetFilterString("crafters", "profession", category)
+    searchQuery = ""
+    onlineOnly, maxSkillOnly, classFilter = false, false, nil
+    if searchBoxW then
+        searchBoxW:SetText("")
+        searchBoxW:ClearFocus()
+    end
+    if onlineCheckW then
+        onlineCheckW:SetChecked(false)
+    end
+    if maxCheckW then
+        maxCheckW:SetChecked(false)
+    end
+    if classDropdown and type(classDropdown.SetValue) == "function" then
+        classDropdown:SetValue(nil)
+    end
+    SanitizeSortKey()
+    lastRenderKey = nil
+    if ns.UI and type(ns.UI.SelectTab) == "function" then
+        ns.UI:SelectTab("crafters")
+    end
+    RefreshList(true)
 end
 
 local function Build(parent)
@@ -944,6 +1207,7 @@ local function Build(parent)
     placeholder:SetText("Name...")
     -- Suchfeld so breit, dass der Beispieltext nicht darüber hinausgeht
     searchBox:SetWidth(ns.UI:GetSearchBoxWidth(parent))
+    searchBoxW = searchBox
 
     searchBox:SetScript("OnEditFocusGained", function()
         placeholder:Hide()
@@ -977,6 +1241,7 @@ local function Build(parent)
     onlineCheck:SetSize(24, 24)
     onlineCheck:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, controlsY - 1)
     onlineCheck:SetChecked(onlineOnly)
+    onlineCheckW = onlineCheck
 
     local onlineLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     onlineLabel:SetPoint("LEFT", onlineCheck, "RIGHT", 2, 0)
@@ -993,6 +1258,7 @@ local function Build(parent)
     maxCheck:SetSize(24, 24)
     maxCheck:SetPoint("LEFT", onlineLabel, "RIGHT", 8, 0)
     maxCheck:SetChecked(maxSkillOnly)
+    maxCheckW = maxCheck
 
     local maxLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     maxLabel:SetPoint("LEFT", maxCheck, "RIGHT", 2, 0)
@@ -1028,6 +1294,44 @@ local function Build(parent)
     statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 37)
     statusText:SetJustifyH("RIGHT")
     statusText:SetTextColor(0.75, 0.78, 0.70)
+
+    recipeChip = CreateFrame("Button", nil, parent)
+    recipeChip:SetHeight(22)
+    recipeChip:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 1)
+    recipeChip:RegisterForClicks("LeftButtonUp")
+    local chipBg = recipeChip:CreateTexture(nil, "BACKGROUND")
+    chipBg:SetTexture("Interface\\Buttons\\WHITE8x8")
+    chipBg:SetAllPoints(recipeChip)
+    chipBg:SetVertexColor(0.24, 0.30, 0.25, 0.95)
+    local chipHl = recipeChip:CreateTexture(nil, "HIGHLIGHT")
+    chipHl:SetTexture("Interface\\Buttons\\WHITE8x8")
+    chipHl:SetAllPoints(recipeChip)
+    chipHl:SetVertexColor(1, 1, 1, 0.10)
+    recipeChip.label = recipeChip:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    recipeChip.label:SetPoint("LEFT", recipeChip, "LEFT", 8, 0)
+    recipeChip.label:SetPoint("RIGHT", recipeChip, "RIGHT", -8, 0)
+    recipeChip.label:SetJustifyH("LEFT")
+    recipeChip.label:SetWordWrap(false)
+    recipeChip.label:SetTextColor(0.87, 0.89, 0.83)
+    recipeChip:Hide()
+    recipeChip:SetScript("OnClick", function()
+        recipeFilter = nil
+        lastRenderKey = nil
+        RefreshList(true)
+    end)
+    recipeChip:SetScript("OnEnter", function(self)
+        if GameTooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine("Klick: Filter entfernen", 1, 1, 1)
+            GameTooltip:Show()
+        end
+    end)
+    recipeChip:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
 
     local listTemplate = BackdropTemplateMixin and "BackdropTemplate" or nil
     local listPanel = CreateFrame("Frame", nil, parent, listTemplate)
@@ -1067,8 +1371,9 @@ local function Build(parent)
 
     nameHeaderText = HeaderText(NAME_X, 160, "Name")
     twinkHeaderText = HeaderText(0, 150, "Twink")
-    skillHeaderText = HeaderText(0, SKILL_W, "Skill")
-    bookHeaderText = HeaderText(0, 60, "Rezepte")
+    skillHeaderText = HeaderText(0, SKILL_W, "Skill", "CENTER")
+    bookHeaderText = HeaderText(0, BOOK_W, "Rezepte", "CENTER")
+    actionsHeaderText = HeaderText(0, 60, "Aktionen", "CENTER")
 
     addonHeaderBtn = CreateFrame("Frame", nil, headerFrame)
     addonHeaderBtn:SetSize(ADDON_ICON_SIZE - 2, ADDON_ICON_SIZE - 2)
@@ -1187,6 +1492,7 @@ local function Build(parent)
         onlineCheck:SetChecked(false)
         maxCheck:SetChecked(true)
         selectedProfession = nil
+        recipeFilter = nil
         ns:SetFilterString("crafters", "profession", nil)
         classFilter = nil
         classDropdown:SetValue(nil)

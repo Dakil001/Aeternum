@@ -3,14 +3,28 @@ local _, ns = ...
 ns.UI = ns.UI or {}
 
 local FRAME_NAME = "AeternumMainFrame"
-local FRAME_WIDTH = 1060
+local FRAME_WIDTH = 1096
 local FRAME_HEIGHT = 540
-local MIN_FRAME_WIDTH = 1000
+local MIN_FRAME_WIDTH = 1036
 local MIN_FRAME_HEIGHT = 420
-local MAX_FRAME_WIDTH = 1360
+local MAX_FRAME_WIDTH = 1396
 local MAX_FRAME_HEIGHT = 1000
 -- Hauptmenü: senkrechte Leiste links
-local SIDEBAR_W = 128
+local SIDEBAR_W = 164
+local TAB_ICON_SIZE = 20
+
+-- Symbole der Hauptmenüpunkte (Test); ein Modul kann mit mod.icon ein eigenes setzen
+local TAB_ICONS = {
+    members = "Interface\\Icons\\INV_Banner_02",
+    crafters = "Interface\\Icons\\Trade_BlackSmithing",
+    recipebook = "Interface\\Icons\\INV_Misc_Book_09",
+    bis = "Interface\\Icons\\INV_Sword_04",
+    achievements = "Interface\\Icons\\INV_Jewelry_Talisman_01",
+    statistics = "Interface\\Icons\\INV_Scroll_03",
+    scoreboard = "Interface\\Icons\\INV_Misc_Coin_01",
+    info = "Interface\\GossipFrame\\AvailableQuestIcon",
+    settings = "Interface\\Icons\\INV_Misc_Gear_01",
+}
 local SIDEBAR_TOP = 48
 local SIDEBAR_BOTTOM = 40
 local TAB_BTN_HEIGHT = 32
@@ -479,8 +493,14 @@ local function CreateTabButton(parent, mod)
     highlight:SetVertexColor(1, 1, 1, 0.08)
     highlight:SetAllPoints(btn)
 
+    btn.icon = btn:CreateTexture(nil, "ARTWORK")
+    btn.icon:SetSize(TAB_ICON_SIZE, TAB_ICON_SIZE)
+    btn.icon:SetPoint("LEFT", btn, "LEFT", 10, 0)
+    btn.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    btn.icon:SetTexture(mod.icon or TAB_ICONS[mod.id] or "Interface\\Icons\\INV_Misc_QuestionMark")
+
     btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    btn.label:SetPoint("LEFT", btn, "LEFT", 14, 0)
+    btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 8, 0)
     btn.label:SetPoint("RIGHT", btn, "RIGHT", -6, 0)
     btn.label:SetJustifyH("LEFT")
     btn.label:SetWordWrap(false)
@@ -699,11 +719,14 @@ function ns.UI:InitMainFrame()
     contentContainer:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", -16, 38)
 
     local gearBtn = nil
+    local bottomBtns = {} -- Einträge mit bottom = true stehen unten, direkt über den Einstellungen
     for _, mod in ipairs(ns.Modules) do
         local tabBtn = CreateTabButton(mainFrame, mod)
         if mod.gear then
             gearBtn = tabBtn
             tabBtn.label:SetText("Einstellungen")
+        elseif mod.bottom then
+            table.insert(bottomBtns, tabBtn)
         else
             table.insert(tabButtons, tabBtn)
         end
@@ -723,8 +746,18 @@ function ns.UI:InitMainFrame()
         tabY = tabY + TAB_BTN_HEIGHT + TAB_BTN_GAP
     end
 
+    local bottomY = SIDEBAR_BOTTOM + 6
     if gearBtn then
-        gearBtn:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 18, SIDEBAR_BOTTOM + 6)
+        gearBtn:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 18, bottomY)
+        bottomY = bottomY + TAB_BTN_HEIGHT + TAB_BTN_GAP
+    end
+    -- unten angeordnete Einträge: der erste in der Modulreihenfolge steht am weitesten oben
+    for i = #bottomBtns, 1, -1 do
+        bottomBtns[i]:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 18, bottomY)
+        bottomY = bottomY + TAB_BTN_HEIGHT + TAB_BTN_GAP
+        table.insert(tabButtons, bottomBtns[i])
+    end
+    if gearBtn then
         table.insert(tabButtons, gearBtn)
     end
 
