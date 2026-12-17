@@ -38,12 +38,40 @@ local function Build(parent)
     title:SetText("Einstellungen")
     title:SetTextColor(0.72, 0.77, 0.63)
 
-    labelRef = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    labelRef:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -48)
+    local function CreatePanel(y, height, heading)
+        local panel = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, y)
+        panel:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, y)
+        panel:SetHeight(height)
+        if type(panel.SetBackdrop) == "function" then
+            panel:SetBackdrop({
+                bgFile = "Interface\\Buttons\\WHITE8x8",
+                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                tile = true,
+                tileSize = 16,
+                edgeSize = 16,
+                insets = { left = 4, right = 4, top = 4, bottom = 4 },
+            })
+            panel:SetBackdropColor(0.09, 0.11, 0.10, ns.UI:GetOpacity())
+            ns.UI:RegisterBackdrop(panel, 0.09, 0.11, 0.10)
+            panel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+        end
+        local h = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        h:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -12)
+        h:SetTextColor(0.72, 0.77, 0.63)
+        h:SetText(heading)
+        return panel
+    end
+
+    -- Abschnitt 1: Darstellung
+    local look = CreatePanel(-44, 150, "Darstellung")
+
+    labelRef = look:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    labelRef:SetPoint("TOPLEFT", look, "TOPLEFT", 14, -40)
     labelRef:SetTextColor(0.87, 0.89, 0.83)
 
-    local slider = CreateFrame("Slider", SLIDER_NAME, parent, "OptionsSliderTemplate")
-    slider:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -84)
+    local slider = CreateFrame("Slider", SLIDER_NAME, look, "OptionsSliderTemplate")
+    slider:SetPoint("TOPLEFT", look, "TOPLEFT", 18, -76)
     slider:SetWidth(280)
     slider:SetMinMaxValues(0, 50)
     slider:SetValueStep(1)
@@ -65,8 +93,8 @@ local function Build(parent)
         text:SetText("")
     end
 
-    local hint = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    hint:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -124)
+    local hint = look:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    hint:SetPoint("TOPLEFT", look, "TOPLEFT", 14, -112)
     hint:SetTextColor(0.75, 0.78, 0.70)
     hint:SetText("0 % = undurchsichtig (Standard), höchstens 50 % durchsichtig.")
 
@@ -78,19 +106,17 @@ local function Build(parent)
         end
     end)
 
-    local resetTitle = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    resetTitle:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -172)
-    resetTitle:SetTextColor(0.87, 0.89, 0.83)
-    resetTitle:SetText("Alle Einstellungen zurücksetzen")
+    -- Abschnitt 2: Zurücksetzen
+    local reset = CreatePanel(-214, 120, "Zurücksetzen")
 
-    local resetHint = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    resetHint:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -194)
+    local resetHint = reset:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    resetHint:SetPoint("TOPLEFT", reset, "TOPLEFT", 14, -40)
     resetHint:SetTextColor(0.75, 0.78, 0.70)
     resetHint:SetText("Setzt Filter, Fensterbreite/-höhe, Position, Transparenz und Minimap-Button auf Standard.")
 
-    local resetButton = CreateFrame("Button", "AeternumResetSettingsButton", parent, "UIPanelButtonTemplate")
+    local resetButton = CreateFrame("Button", "AeternumResetSettingsButton", reset, "UIPanelButtonTemplate")
     resetButton:SetSize(200, 24)
-    resetButton:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -222)
+    resetButton:SetPoint("TOPLEFT", reset, "TOPLEFT", 14, -72)
     resetButton:SetText("Auf Standard zurücksetzen")
     resetButton:SetScript("OnClick", function()
         if type(StaticPopup_Show) == "function" then

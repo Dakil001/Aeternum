@@ -7,17 +7,21 @@
 ## X-Curse-Project-ID: 1872361
 ## SavedVariables: AeternumDB
 
-Core.lua
-Roster.lua
-Sync.lua
-Professions.lua
-VersionCheck.lua
+lua\Core.lua
+lua\Roster.lua
+lua\Sync.lua
+lua\Professions.lua
+lua\VersionCheck.lua
 Data.lua
 Blizzdata.lua
-DiscordImport.lua
-NPCs.lua
-RaidProgress.lua
-Chests.lua
+lua\NPCs.lua
+lua\RaidProgress.lua
+lua\Chests.lua
+lua\Recipes_Enchanting.lua
+lua\Recipes_Alchemy.lua
+lua\Recipes_Tailoring.lua
+lua\Recipes_Blacksmithing.lua
+lua\Recipes_Engineering.lua
 UI\MainFrame.lua
 UI\MinimapButton.lua
 Modules\Info.lua

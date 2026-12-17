@@ -11,19 +11,21 @@ Aeternum/
 ├── .pkgmeta
 ├── README.md
 ├── Aeternum.toc
-├── Core.lua
-├── Data.lua
+├── Data.lua          (generiert, bleibt im Hauptordner)
+├── Blizzdata.lua     (generiert, bleibt im Hauptordner)
+├── lua/              (Kern, Daten und Rezeptbuch)
+│   ├── Core.lua, Roster.lua, Sync.lua, Professions.lua, VersionCheck.lua
+│   ├── NPCs.lua, RaidProgress.lua, Chests.lua
+│   └── Recipes_<Beruf>.lua
+├── Media/
 ├── UI/
-│   ├── MainFrame.lua
-│   └── MinimapButton.lua
 └── Modules/
-    └── Crafters.lua
 ```
 
 ## Architektur-Überblick
 
 - **Privater Namespace:** Alle Dateien teilen sich den Addon-Namespace via `local _, ns = ...`.
-- **Guild-Guard:** `Core.lua` prüft bei `PLAYER_LOGIN` und `PLAYER_GUILD_UPDATE`, ob der Charakter Mitglied von `Ordo Aeternum` ist (`GetGuildInfo("player") == "Ordo Aeternum"`), bevor Module initialisiert werden.
+- **Guild-Guard:** `lua/Core.lua` prüft bei `PLAYER_LOGIN` und `PLAYER_GUILD_UPDATE`, ob der Charakter Mitglied von `Ordo Aeternum` ist (`GetGuildInfo("player") == "Ordo Aeternum"`), bevor Module initialisiert werden.
 - **Datenfluss:** Statischer Export über `Data.lua` (UTF-8 ohne BOM, LF, Schema-Version 1).
 
 ## Release-Pipeline (CurseForge)

@@ -3,15 +3,18 @@ local _, ns = ...
 ns.UI = ns.UI or {}
 
 local FRAME_NAME = "AeternumMainFrame"
-local FRAME_WIDTH = 920
+local FRAME_WIDTH = 1060
 local FRAME_HEIGHT = 540
-local MIN_FRAME_WIDTH = 780
+local MIN_FRAME_WIDTH = 1000
 local MIN_FRAME_HEIGHT = 420
-local MAX_FRAME_WIDTH = 1200
+local MAX_FRAME_WIDTH = 1360
 local MAX_FRAME_HEIGHT = 1000
-local TAB_BAR_MARGIN_X = 18
-local TAB_BAR_GAP = 6
-local MAX_TAB_BAR_WIDTH = MIN_FRAME_WIDTH - (TAB_BAR_MARGIN_X * 2) - 36
+-- Hauptmenü: senkrechte Leiste links
+local SIDEBAR_W = 128
+local SIDEBAR_TOP = 48
+local SIDEBAR_BOTTOM = 40
+local TAB_BTN_HEIGHT = 32
+local TAB_BTN_GAP = 2
 local MAX_TRANSPARENCY = 0.5
 
 local mainFrame
@@ -421,51 +424,52 @@ local function CreateDivider(parent, anchorPoint, x1, y1, anchorPoint2, x2, y2)
 end
 
 local function StyleTabButton(btn, isActive)
-    -- Tab-Optik: keine Kastenrahmen; aktiver Tab heller mit deutlichem Strich unten
+    -- Senkrechte Leiste: aktiver Eintrag heller mit deutlichem Strich links
     btn.topBorder:SetVertexColor(0, 0, 0, 0)
-    btn.leftBorder:SetVertexColor(0, 0, 0, 0)
     btn.rightBorder:SetVertexColor(0, 0, 0, 0)
+    btn.bottomBorder:SetVertexColor(0, 0, 0, 0)
+    btn.leftBorder:SetWidth(3)
     if isActive then
         btn.bg:SetVertexColor(0.30, 0.34, 0.31, 1)
-        btn.bottomBorder:SetHeight(3)
-        btn.bottomBorder:SetVertexColor(0.66, 0.70, 0.58, 1)
-        btn.label:SetTextColor(0.93, 0.94, 0.89)
+        btn.leftBorder:SetVertexColor(0.66, 0.70, 0.58, 1)
+        btn.label:SetTextColor(1, 1, 0.96)
     else
         btn.bg:SetVertexColor(0.14, 0.17, 0.16, 1)
-        btn.bottomBorder:SetHeight(3)
-        btn.bottomBorder:SetVertexColor(0, 0, 0, 0)
-        btn.label:SetTextColor(0.64, 0.67, 0.60)
+        btn.leftBorder:SetVertexColor(0, 0, 0, 0)
+        btn.label:SetTextColor(0.84, 0.87, 0.80)
     end
 end
 
 local function CreateTabButton(parent, mod)
     local btn = CreateFrame("Button", nil, parent)
-    btn:SetHeight(28)
+    btn:SetHeight(TAB_BTN_HEIGHT)
+    btn:SetWidth(SIDEBAR_W - 12)
 
     btn.bg = btn:CreateTexture(nil, "BACKGROUND")
     btn.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
     btn.bg:SetAllPoints(btn)
 
-    btn.topBorder = btn:CreateTexture(nil, "BORDER")
-    btn.topBorder:SetTexture("Interface\\Buttons\\WHITE8x8")
+    local function Edge()
+        local t = btn:CreateTexture(nil, "BORDER")
+        t:SetTexture("Interface\\Buttons\\WHITE8x8")
+        return t
+    end
+    btn.topBorder = Edge()
     btn.topBorder:SetHeight(ns:PixelSize(btn.topBorder))
     btn.topBorder:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
     btn.topBorder:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
 
-    btn.bottomBorder = btn:CreateTexture(nil, "BORDER")
-    btn.bottomBorder:SetTexture("Interface\\Buttons\\WHITE8x8")
+    btn.bottomBorder = Edge()
     btn.bottomBorder:SetHeight(ns:PixelSize(btn.bottomBorder))
     btn.bottomBorder:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
     btn.bottomBorder:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
 
-    btn.leftBorder = btn:CreateTexture(nil, "BORDER")
-    btn.leftBorder:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.leftBorder:SetWidth(ns:PixelSize(btn.leftBorder))
+    btn.leftBorder = Edge()
+    btn.leftBorder:SetWidth(3)
     btn.leftBorder:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
     btn.leftBorder:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
 
-    btn.rightBorder = btn:CreateTexture(nil, "BORDER")
-    btn.rightBorder:SetTexture("Interface\\Buttons\\WHITE8x8")
+    btn.rightBorder = Edge()
     btn.rightBorder:SetWidth(ns:PixelSize(btn.rightBorder))
     btn.rightBorder:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
     btn.rightBorder:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
@@ -476,11 +480,11 @@ local function CreateTabButton(parent, mod)
     highlight:SetAllPoints(btn)
 
     btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    btn.label:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    btn.label:SetPoint("LEFT", btn, "LEFT", 14, 0)
+    btn.label:SetPoint("RIGHT", btn, "RIGHT", -6, 0)
+    btn.label:SetJustifyH("LEFT")
+    btn.label:SetWordWrap(false)
     btn.label:SetText(mod.title)
-
-    local width = math.max(96, math.floor((btn.label:GetStringWidth() or 60) + 28))
-    btn:SetWidth(width)
 
     btn.moduleId = mod.id
     btn:SetScript("OnClick", function()
@@ -674,58 +678,33 @@ function ns.UI:InitMainFrame()
     closeBtn:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -8, -10)
     closeBtn:SetFrameLevel(header:GetFrameLevel() + 5)
 
+    -- Hauptmenü senkrecht links
     local tabStrip = mainFrame:CreateTexture(nil, "BACKGROUND", nil, 1)
     tabStrip:SetTexture("Interface\\Buttons\\WHITE8x8")
     tabStrip:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 12, -44)
-    tabStrip:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -12, -44)
-    tabStrip:SetHeight(36)
+    tabStrip:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 12, SIDEBAR_BOTTOM)
+    tabStrip:SetWidth(SIDEBAR_W)
     tabStrip:SetVertexColor(0.11, 0.13, 0.13, ns.UI:GetOpacity())
     ns.UI.tabStripBg = tabStrip
 
     local stripLine = mainFrame:CreateTexture(nil, "BORDER")
     stripLine:SetTexture("Interface\\Buttons\\WHITE8x8")
     stripLine:SetVertexColor(0.72, 0.77, 0.63, 0.55)
-    stripLine:SetHeight(ns:PixelSize(stripLine))
-    stripLine:SetPoint("TOPLEFT", tabStrip, "BOTTOMLEFT", 0, 0)
-    stripLine:SetPoint("TOPRIGHT", tabStrip, "BOTTOMRIGHT", 0, 0)
+    stripLine:SetWidth(ns:PixelSize(stripLine))
+    stripLine:SetPoint("TOPLEFT", tabStrip, "TOPRIGHT", 0, 0)
+    stripLine:SetPoint("BOTTOMLEFT", tabStrip, "BOTTOMRIGHT", 0, 0)
 
     local contentContainer = CreateFrame("Frame", nil, mainFrame)
-    contentContainer:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 16, -88)
-    contentContainer:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", -16, 36)
+    contentContainer:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 12 + SIDEBAR_W + 10, -52)
+    contentContainer:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", -16, 38)
 
-    local rawButtonSum = 0
     local gearBtn = nil
     for _, mod in ipairs(ns.Modules) do
         local tabBtn = CreateTabButton(mainFrame, mod)
         if mod.gear then
             gearBtn = tabBtn
-            tabBtn.label:Hide()
-            tabBtn:SetWidth(28)
-            tabBtn.topBorder:Hide()
-            tabBtn.bottomBorder:Hide()
-            tabBtn.leftBorder:Hide()
-            tabBtn.rightBorder:Hide()
-
-            local icon = tabBtn:CreateTexture(nil, "ARTWORK")
-            icon:SetSize(18, 18)
-            icon:SetPoint("CENTER", tabBtn, "CENTER", 0, 0)
-            icon:SetTexture("Interface\\Icons\\INV_Misc_Gear_01")
-            icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-
-            tabBtn:HookScript("OnEnter", function(self)
-                if GameTooltip then
-                    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-                    GameTooltip:SetText("Einstellungen")
-                    GameTooltip:Show()
-                end
-            end)
-            tabBtn:HookScript("OnLeave", function()
-                if GameTooltip then
-                    GameTooltip:Hide()
-                end
-            end)
+            tabBtn.label:SetText("Einstellungen")
         else
-            rawButtonSum = rawButtonSum + tabBtn:GetWidth()
             table.insert(tabButtons, tabBtn)
         end
 
@@ -738,26 +717,14 @@ function ns.UI:InitMainFrame()
         mod.Build(child)
     end
 
-    local numTabs = #tabButtons
-    if numTabs > 0 then
-        local totalGaps = (numTabs - 1) * TAB_BAR_GAP
-        local availableForButtons = MAX_TAB_BAR_WIDTH - totalGaps
-        if rawButtonSum > availableForButtons and rawButtonSum > 0 then
-            local scale = availableForButtons / rawButtonSum
-            for _, tabBtn in ipairs(tabButtons) do
-                tabBtn:SetWidth(math.max(56, math.floor(tabBtn:GetWidth() * scale)))
-            end
-        end
-
-        local tabX = TAB_BAR_MARGIN_X
-        for _, tabBtn in ipairs(tabButtons) do
-            tabBtn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", tabX, -51)
-            tabX = tabX + tabBtn:GetWidth() + TAB_BAR_GAP
-        end
+    local tabY = SIDEBAR_TOP + 2
+    for _, tabBtn in ipairs(tabButtons) do
+        tabBtn:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 18, -tabY)
+        tabY = tabY + TAB_BTN_HEIGHT + TAB_BTN_GAP
     end
 
     if gearBtn then
-        gearBtn:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -TAB_BAR_MARGIN_X, -51)
+        gearBtn:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 18, SIDEBAR_BOTTOM + 6)
         table.insert(tabButtons, gearBtn)
     end
 

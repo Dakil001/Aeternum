@@ -2,13 +2,8 @@ local _, ns = ...
 
 local ROW_HEIGHT = 28
 
-local MAX_CELLS = 3
+
 local NAME_X = 26
-local ADDON_ICON_SIZE = 16
-local CELL_ICON_SIZE = 16
-local CELL_BUTTON_SIZE = 14
-local CELL_SKILL_WIDTH = 34
-local CELL_MAXICON_SIZE = 14
 
 local PROFESSIONS = {
     alchemy = {
@@ -83,6 +78,24 @@ local function GetProfessionMeta(key)
     }
 end
 
+local ADDON_ICON_SIZE = 16
+local SKILL_W = 50
+local TAB_W = 262
+local TAB_HEADER_H = 24
+
+local PROF_COLORS = {
+    alchemy = { 0.35, 0.80, 0.50 },
+    blacksmithing = { 0.85, 0.55, 0.30 },
+    enchanting = { 0.68, 0.48, 0.92 },
+    engineering = { 0.92, 0.82, 0.32 },
+    herbalism = { 0.50, 0.82, 0.32 },
+    leatherworking = { 0.78, 0.58, 0.38 },
+    mining = { 0.62, 0.68, 0.74 },
+    skinning = { 0.82, 0.68, 0.52 },
+    tailoring = { 0.88, 0.42, 0.62 },
+    cooking = { 0.92, 0.58, 0.38 },
+}
+
 local rootFrame
 local classDropdown
 local scrollFrame
@@ -94,11 +107,15 @@ local rowPool = {}
 local headerFrame
 local nameHeaderText
 local addonHeaderBtn
-local specHeaderText
-local headerGroups = {}
-local sortButtons = { prof = {}, skill = {}, spec = nil }
+local skillHeaderText
+local bookHeaderText
+local twinkHeaderText
 
-local selectedProfession = "all"
+local tabPanel
+local tabButtons = {}
+local tabOrder = {}
+
+local selectedProfession = nil
 local searchQuery = ""
 local classFilter = nil
 local sortKey = nil
@@ -106,7 +123,7 @@ local sortAsc = true
 local onlineOnly = false
 local maxSkillOnly = true
 local lastRenderKey = nil
-local currentAvailWidth = 854
+local currentAvailWidth = 700
 
 local function Msg(text)
     if DEFAULT_CHAT_FRAME then
@@ -120,146 +137,18 @@ local function WhisperPlayer(player)
     end
 end
 
-local function OpenProfessionWindow(player, entry)
-    if not player or not entry or not ns.Professions then
-        return
-    end
-    if not ns.Professions:HasRecipeWindow(entry.profKey) then
-        return
-    end
-    if not entry.hasLink then
-        if not player.addonSeen then
-            Msg(player.name .. " hat das Aeternum-Addon bisher nicht gemeldet (nicht gesehen).")
-        elseif not player.addonCraft then
-            Msg(player.name .. " hat das Addon, aber noch keine Berufe gemeldet (ältere Version ohne Berufe-Funktion?).")
-        else
-            Msg(player.name .. " hat für " .. entry.profLabel .. " noch keinen Rezept-Link gemeldet (Berufefenster muss einmal geöffnet werden).")
-        end
-        return
-    end
-    ns.Professions:OpenRecipes(player.name, entry.profKey, player.isOnline)
-end
-
 local function ComputeLayout(availWidth)
-    local w = (type(availWidth) == "number" and availWidth > 200) and availWidth or 854
-    local nameW = math.floor(math.max(170, math.min(250, w * 0.25)))
-    local cellsX = NAME_X + nameW + 10
-    local cellsW = math.max(300, w - cellsX - 4)
-    local singleProf = selectedProfession ~= "all"
-    local colW = singleProf and math.min(280, math.floor(cellsW * 0.48)) or math.floor(cellsW / MAX_CELLS)
-    local specX = cellsX + colW + 14
-    local specW = math.max(100, w - specX - 8)
+    local w = (type(availWidth) == "number" and availWidth > 200) and availWidth or 560
+    local nameW = math.floor(math.max(150, math.min(240, w * 0.30)))
+    local twinkX = NAME_X + nameW + 10
+    local skillX = twinkX + nameW + 10
     return {
         availWidth = w,
         nameW = nameW,
-        cellsX = cellsX,
-        cellsW = cellsW,
-        colW = colW,
-        singleProf = singleProf,
-        specX = specX,
-        specW = specW,
+        twinkX = twinkX,
+        skillX = skillX,
+        bookX = skillX + SKILL_W + 14,
     }
-end
-
-local function CreateCell(row)
-    local cell = CreateFrame("Button", nil, row)
-    cell:SetHeight(ROW_HEIGHT)
-    cell:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-
-    local cellHighlight = cell:CreateTexture(nil, "HIGHLIGHT")
-    cellHighlight:SetTexture("Interface\\Buttons\\WHITE8x8")
-    cellHighlight:SetVertexColor(0.66, 0.70, 0.58, 0.12)
-    cellHighlight:SetAllPoints(cell)
-
-    cell:SetScript("OnEnter", function(self)
-        row.hoverEntry = self.entry
-        local onEnter = row:GetScript("OnEnter")
-        if onEnter then
-            onEnter(row)
-        end
-    end)
-    cell:SetScript("OnLeave", function()
-        row.hoverEntry = nil
-        if GameTooltip then
-            GameTooltip:Hide()
-        end
-    end)
-    cell:SetScript("OnClick", function(self, button)
-        if button == "RightButton" then
-            OpenProfessionWindow(row.player, self.entry)
-        else
-            WhisperPlayer(row.player)
-        end
-    end)
-
-    cell.icon = cell:CreateTexture(nil, "ARTWORK")
-    cell.icon:SetSize(CELL_ICON_SIZE, CELL_ICON_SIZE)
-    cell.icon:SetPoint("LEFT", cell, "LEFT", 0, 0)
-    cell.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-
-    cell.label = cell:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    cell.label:SetPoint("LEFT", cell.icon, "RIGHT", 4, 0)
-    cell.label:SetJustifyH("LEFT")
-    cell.label:SetWordWrap(false)
-    cell.label:SetTextColor(0.87, 0.89, 0.83)
-
-    local btn = CreateFrame("Button", nil, cell)
-    btn:SetSize(CELL_BUTTON_SIZE, CELL_BUTTON_SIZE)
-    btn:SetPoint("RIGHT", cell, "RIGHT", -2, 0)
-    btn:RegisterForClicks("LeftButtonUp")
-    btn.icon = btn:CreateTexture(nil, "ARTWORK")
-    btn.icon:SetAllPoints(btn)
-    btn.icon:SetTexture("Interface\\Icons\\INV_Scroll_03")
-    btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-
-    local btnHighlight = btn:CreateTexture(nil, "HIGHLIGHT")
-    btnHighlight:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btnHighlight:SetVertexColor(1, 1, 1, 0.20)
-    btnHighlight:SetAllPoints(btn)
-    cell.btn = btn
-
-    cell.skill = cell:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    cell.skill:SetPoint("RIGHT", btn, "LEFT", -2, 0)
-    cell.skill:SetWidth(CELL_SKILL_WIDTH)
-    cell.skill:SetJustifyH("RIGHT")
-    cell.skill:SetWordWrap(false)
-    cell.skill:SetTextColor(0.87, 0.89, 0.83)
-
-    cell.maxIcon = cell:CreateTexture(nil, "ARTWORK")
-    cell.maxIcon:SetSize(CELL_MAXICON_SIZE, CELL_MAXICON_SIZE)
-    cell.maxIcon:SetPoint("RIGHT", btn, "LEFT", -4, 0)
-    cell.maxIcon:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
-
-    btn:SetScript("OnClick", function(self)
-        local player = row.player
-        local entry = cell.entry
-        if player and entry and self.canOpen and ns.Professions then
-            ns.Professions:OpenRecipes(player.name, entry.profKey, player.isOnline)
-        end
-    end)
-    btn:SetScript("OnEnter", function(self)
-        local player = row.player
-        local entry = cell.entry
-        if not player or not entry or not GameTooltip then
-            return
-        end
-        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:ClearLines()
-        GameTooltip:AddLine("Rezepte anzeigen", 0.72, 0.77, 0.63)
-        if self.canOpen then
-            GameTooltip:AddLine(player.name .. " – " .. entry.profLabel, 1, 1, 1)
-        else
-            GameTooltip:AddLine("Offline – Rezept-Link wurde noch nicht geladen", 0.80, 0.80, 0.80)
-        end
-        GameTooltip:Show()
-    end)
-    btn:SetScript("OnLeave", function()
-        if GameTooltip then
-            GameTooltip:Hide()
-        end
-    end)
-
-    return cell
 end
 
 local function GetOrCreateRow(index)
@@ -321,17 +210,14 @@ local function GetOrCreateRow(index)
         end
     end)
 
-    row.cells = {}
-    for i = 1, MAX_CELLS do
-        row.cells[i] = CreateCell(row)
-    end
+    row.twinkText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.twinkText:SetJustifyH("LEFT")
+    row.twinkText:SetWordWrap(false)
 
-    row.specText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    row.specText:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-    row.specText:SetJustifyH("LEFT")
-    row.specText:SetWordWrap(false)
-    row.specText:SetTextColor(0.75, 0.78, 0.70)
-    row.specText:Hide()
+    row.skillText = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.skillText:SetWidth(SKILL_W)
+    row.skillText:SetJustifyH("LEFT")
+    row.skillText:SetWordWrap(false)
 
     row:SetScript("OnClick", function(self, button)
         if button == "LeftButton" then
@@ -349,15 +235,13 @@ local function GetOrCreateRow(index)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:ClearLines()
         GameTooltip:AddLine(player.name, r, g, b)
-        for _, entry in ipairs(player.profs) do
+        local entry = player.entry
+        if entry then
             local line = entry.skillKnown
                 and string.format("%s (%d/%d)", entry.profLabel, entry.skill, entry.maxSkill)
                 or entry.profLabel
             if entry.atMax then
                 line = line .. " – Maximalskill"
-            end
-            if entry.spec ~= "" then
-                line = line .. " – " .. entry.spec
             end
             GameTooltip:AddLine(line, 1, 1, 1)
             if entry.source == "live" then
@@ -384,17 +268,15 @@ local function GetOrCreateRow(index)
             GameTooltip:AddLine("Aeternum-Addon: nicht gesehen", 0.65, 0.65, 0.65)
         end
 
+        if player.twink then
+            GameTooltip:AddLine("Online mit Twink: " .. player.twink, 0.30, 0.82, 0.36)
+        end
         if player.isOnline then
             GameTooltip:AddLine("Status: Online", 0.25, 0.90, 0.25)
         else
             GameTooltip:AddLine("Status: Offline", 0.65, 0.65, 0.65)
         end
         GameTooltip:AddLine("Linksklick zum Anflüstern", 0.72, 0.77, 0.63)
-
-        local hovered = self.hoverEntry
-        if hovered and hovered.hasLink and ns.Professions and ns.Professions:HasRecipeWindow(hovered.profKey) then
-            GameTooltip:AddLine("Rechtsklick: Rezepte anzeigen", 0.72, 0.77, 0.63)
-        end
         GameTooltip:Show()
     end)
 
@@ -442,460 +324,7 @@ local function UpdateCraftersHeaderStat()
     ns.UI:SetHeaderStats("crafters", string.format("Handwerker gesamt: %d", total))
 end
 
-local function IsSortKeyVisible(key)
-    if not key then
-        return false
-    end
-    if key == "name" then
-        return true
-    end
-    local singleProf = selectedProfession ~= "all"
-    if key == "spec" then
-        return singleProf
-    end
-    local kind, col = key:match("^(%a+)(%d)$")
-    local colNum = tonumber(col)
-    if not colNum or colNum < 1 or colNum > MAX_CELLS then
-        return false
-    end
-    if singleProf and colNum > 1 then
-        return false
-    end
-    if kind == "skill" and maxSkillOnly then
-        return false
-    end
-    return kind == "prof" or kind == "skill"
-end
-
-local function SanitizeSortKey()
-    if sortKey and not IsSortKeyVisible(sortKey) then
-        sortKey = nil
-        sortAsc = true
-        ns:SetFilterString("crafters", "sortKey", nil)
-        ns:SetFilter("crafters", "sortAsc", true)
-    end
-end
-
-local function CollectFilteredEntries()
-    local results = {}
-    local craftersData = GetCraftersData()
-    if type(craftersData) ~= "table" then
-        return results, 0
-    end
-
-    local totalUnique = CountTotalCrafters(craftersData)
-    local onlineMembers = ns:GetOnlineGuildMembers()
-    local guildClasses = ns:GetGuildClasses()
-    local needle = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$"))
-    local maxThreshold = ns.MAX_PROFESSION_SKILL or 300
-    local players = {}
-
-    local function ProcessProfession(profKey, entries)
-        if type(entries) ~= "table" then
-            return
-        end
-        local profMeta = GetProfessionMeta(profKey)
-        for _, entry in ipairs(entries) do
-            if type(entry) == "table" and type(entry.name) == "string" and entry.name ~= "" then
-                local isOnline = onlineMembers[entry.name] == true
-                local skillNum = tonumber(entry.skill)
-                local entryAtMax = skillNum ~= nil and skillNum >= maxThreshold
-                local classOk = true
-                if classFilter then
-                    classOk = (guildClasses[entry.name] or entry.class) == classFilter
-                end
-                if classOk and (not onlineOnly or isOnline) and (not maxSkillOnly or entryAtMax) then
-                    local player = players[entry.name]
-                    if not player then
-                        player = {
-                            name = entry.name,
-                            nameLower = ns:LowerUTF8(entry.name),
-                            class = entry.class,
-                            isOnline = isOnline,
-                            profs = {},
-                        }
-                        if ns.Professions and type(ns.Professions.GetAddonLastSeen) == "function" then
-                            player.addonSeen, player.isSelf = ns.Professions:GetAddonLastSeen(entry.name)
-                            player.addonCraft = ns.Professions:HasProfessionReport(entry.name)
-                        end
-                        players[entry.name] = player
-                    end
-                    if not player.class then
-                        player.class = entry.class
-                    end
-                    table.insert(player.profs, {
-                        profKey = profKey,
-                        profLabel = profMeta.label,
-                        profLabelLower = ns:LowerUTF8(profMeta.label),
-                        profIcon = profMeta.icon,
-                        profOrder = profMeta.order,
-                        skill = skillNum or 0,
-                        skillKnown = skillNum ~= nil,
-                        maxSkill = tonumber(entry.maxSkill) or maxThreshold,
-                        spec = type(entry.spec) == "string" and entry.spec or "",
-                        source = entry.source,
-                        hasLink = entry.hasLink == true,
-                        atMax = entryAtMax,
-                    })
-                end
-            end
-        end
-    end
-
-    if selectedProfession == "all" then
-        for profKey, entries in pairs(craftersData) do
-            ProcessProfession(profKey, entries)
-        end
-    else
-        ProcessProfession(selectedProfession, craftersData[selectedProfession])
-    end
-
-    for _, player in pairs(players) do
-        table.sort(player.profs, function(a, b)
-            return a.profOrder < b.profOrder
-        end)
-
-        local matches = true
-        if needle ~= "" then
-            matches = player.nameLower:find(needle, 1, true) ~= nil
-            if not matches then
-                for _, prof in ipairs(player.profs) do
-                    if prof.profLabelLower:find(needle, 1, true)
-                        or (prof.spec ~= "" and ns:LowerUTF8(prof.spec):find(needle, 1, true)) then
-                        matches = true
-                        break
-                    end
-                end
-            end
-        end
-
-        if matches then
-            local topSkill = -1
-            local bestTier = 0
-            for _, prof in ipairs(player.profs) do
-                if prof.skillKnown then
-                    if prof.skill > topSkill then
-                        topSkill = prof.skill
-                    end
-                    local tier = prof.atMax and 2 or 1
-                    if tier > bestTier then
-                        bestTier = tier
-                    end
-                end
-            end
-            player.topSkill = topSkill
-            player.bestTier = bestTier
-            table.insert(results, player)
-        end
-    end
-
-    local singleProfession = selectedProfession ~= "all"
-    if sortKey and IsSortKeyVisible(sortKey) then
-        local function Value(player)
-            if sortKey == "name" then
-                return player.nameLower
-            elseif sortKey == "spec" then
-                local prof = player.profs[1]
-                if not prof or prof.spec == "" then
-                    return nil
-                end
-                return ns:LowerUTF8(prof.spec)
-            end
-            local kind, col = sortKey:match("^(%a+)(%d)$")
-            local prof = player.profs[tonumber(col) or 0]
-            if not prof then
-                return nil
-            end
-            if kind == "prof" then
-                return prof.profLabelLower
-            end
-            if prof.skillKnown then
-                return prof.skill
-            end
-            return nil
-        end
-        table.sort(results, function(a, b)
-            local va, vb = Value(a), Value(b)
-            if va ~= vb then
-                if va == nil then
-                    return false
-                elseif vb == nil then
-                    return true
-                end
-                if sortAsc then
-                    return va < vb
-                end
-                return va > vb
-            end
-            return a.nameLower < b.nameLower
-        end)
-        return results, totalUnique
-    end
-    table.sort(results, function(a, b)
-        if a.isOnline ~= b.isOnline then
-            return a.isOnline
-        end
-        if singleProfession then
-            if a.topSkill ~= b.topSkill then
-                return a.topSkill > b.topSkill
-            end
-        else
-            if a.bestTier ~= b.bestTier then
-                return a.bestTier > b.bestTier
-            end
-        end
-        return a.nameLower < b.nameLower
-    end)
-
-    return results, totalUnique
-end
-
-local function UpdateHeaders(layout)
-    if not headerFrame then
-        return
-    end
-    local showSkillCol = not maxSkillOnly
-    local headerSkillW = math.max(46, CELL_SKILL_WIDTH)
-
-    if nameHeaderText then
-        nameHeaderText:SetWidth(math.max(40, layout.nameW - ADDON_ICON_SIZE - 4))
-        ns.UI:ApplySortLabel(nameHeaderText, "Name", sortKey == "name", sortAsc)
-    end
-    if addonHeaderBtn then
-        addonHeaderBtn:ClearAllPoints()
-        addonHeaderBtn:SetPoint("LEFT", headerFrame, "LEFT", NAME_X + layout.nameW - ADDON_ICON_SIZE, 0)
-    end
-
-    for column, group in pairs(headerGroups) do
-        local visible = (column == 1) or not layout.singleProf
-        local base = layout.cellsX + (column - 1) * layout.colW
-        local skillReserve = showSkillCol and (headerSkillW + 4) or 0
-        local titleW = math.max(50, layout.colW - CELL_ICON_SIZE - 4 - CELL_BUTTON_SIZE - 4 - skillReserve)
-
-        group.title:ClearAllPoints()
-        group.title:SetPoint("LEFT", headerFrame, "LEFT", base + CELL_ICON_SIZE + 4, 0)
-        group.title:SetWidth(titleW)
-        ns.UI:ApplySortLabel(group.title, layout.singleProf and "Beruf" or ("Beruf " .. column), sortKey == "prof" .. column, sortAsc)
-        ns.UI:ApplySortLabel(group.skill, "Skill", sortKey == "skill" .. column, sortAsc)
-
-        group.skill:ClearAllPoints()
-        group.skill:SetPoint("LEFT", headerFrame, "LEFT", base + layout.colW - (CELL_BUTTON_SIZE + 4) - headerSkillW, 0)
-        group.skill:SetWidth(headerSkillW)
-
-        local titleBtn, skillBtn = sortButtons.prof[column], sortButtons.skill[column]
-        if visible then
-            group.title:Show()
-            if titleBtn then titleBtn:Show() end
-            if showSkillCol then
-                group.skill:Show()
-                if skillBtn then skillBtn:Show() end
-            else
-                group.skill:Hide()
-                if skillBtn then skillBtn:Hide() end
-            end
-        else
-            group.title:Hide()
-            group.skill:Hide()
-            if titleBtn then titleBtn:Hide() end
-            if skillBtn then skillBtn:Hide() end
-        end
-    end
-
-    if specHeaderText then
-        if layout.singleProf then
-            specHeaderText:ClearAllPoints()
-            specHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.specX, 0)
-            specHeaderText:SetWidth(layout.specW)
-            ns.UI:ApplySortLabel(specHeaderText, "Spezialisierung", sortKey == "spec", sortAsc)
-            specHeaderText:Show()
-            if sortButtons.spec then sortButtons.spec:Show() end
-        else
-            specHeaderText:Hide()
-            if sortButtons.spec then sortButtons.spec:Hide() end
-        end
-    end
-end
-
-local function RefreshList(resetScroll)
-    if not scrollFrame or not scrollChild then
-        return
-    end
-
-    ns:GetRoster()
-    UpdateCraftersHeaderStat()
-
-    local layout = ComputeLayout(currentAvailWidth)
-    local renderKey = table.concat({
-        ns.rosterVersion or 0,
-        ns.syncVersion or 0,
-        ns.clubVersion or 0,
-        selectedProfession,
-        searchQuery or "",
-        onlineOnly and "1" or "0",
-        maxSkillOnly and "1" or "0",
-        tostring(classFilter),
-        tostring(sortKey) .. (sortAsc and "a" or "d"),
-        layout.availWidth,
-    }, "|")
-
-    if not resetScroll and renderKey == lastRenderKey then
-        return
-    end
-    lastRenderKey = renderKey
-
-    UpdateHeaders(layout)
-
-    local items, totalUnique = CollectFilteredEntries()
-    local count = #items
-    local maxThreshold = ns.MAX_PROFESSION_SKILL or 300
-
-    for i = 1, count do
-        local player = items[i]
-        local row = GetOrCreateRow(i)
-        row.player = player
-
-        if player.isOnline then
-            row.onlineDot:SetTexture("Interface\\FriendsFrame\\StatusIcon-Online")
-        else
-            row.onlineDot:SetTexture("Interface\\FriendsFrame\\StatusIcon-Offline")
-        end
-
-        local r, g, b = ns:GetClassColor(player.class)
-        row.nameText:SetWidth(math.max(40, layout.nameW - ADDON_ICON_SIZE - 4))
-        row.nameText:SetText(player.name)
-        row.nameText:SetTextColor(r, g, b)
-
-        row.addonIcon:ClearAllPoints()
-        row.addonIcon:SetPoint("LEFT", row, "LEFT", NAME_X + layout.nameW - ADDON_ICON_SIZE, 0)
-        if player.addonSeen then
-            row.addonIcon:Show()
-            row.addonHit:Show()
-        else
-            row.addonIcon:Hide()
-            row.addonHit:Hide()
-        end
-
-        local maxCols = layout.singleProf and 1 or MAX_CELLS
-        local numCells = math.min(#player.profs, maxCols)
-
-        for c = 1, MAX_CELLS do
-            local cell = row.cells[c]
-            local entry = c <= numCells and player.profs[c] or nil
-            cell.entry = entry
-            if entry then
-                cell:ClearAllPoints()
-                cell:SetPoint("LEFT", row, "LEFT", layout.cellsX + (c - 1) * layout.colW, 0)
-                cell:SetWidth(layout.colW)
-
-                cell.icon:SetTexture(entry.profIcon)
-                cell.label:SetText(entry.profLabel)
-
-                local showRecipes = entry.hasLink and ns.Professions and ns.Professions:HasRecipeWindow(entry.profKey)
-                if showRecipes then
-                    local canOpen = ns.Professions:CanOpenRecipes(player.name, entry.profKey, player.isOnline)
-                    cell.btn.canOpen = canOpen
-                    cell.btn.icon:SetAlpha(canOpen and 1 or 0.35)
-                    cell.btn:Show()
-                else
-                    cell.btn.canOpen = false
-                    cell.btn:Hide()
-                end
-
-                local skillReserve = 0
-
-                if entry.skillKnown and entry.skill > maxThreshold then
-                    cell.skill:SetText(string.format("%d", entry.skill))
-                    cell.skill:SetTextColor(0.50, 0.88, 0.50)
-                    cell.skill:Show()
-                    cell.maxIcon:Hide()
-                    skillReserve = CELL_SKILL_WIDTH
-                elseif maxSkillOnly then
-                    cell.skill:SetText("")
-                    cell.skill:Hide()
-                    cell.maxIcon:Hide()
-                    skillReserve = 0
-                elseif entry.atMax then
-                    cell.skill:SetText("")
-                    cell.skill:Hide()
-                    cell.maxIcon:Show()
-                    skillReserve = CELL_SKILL_WIDTH
-                elseif entry.skillKnown then
-                    cell.skill:SetText(string.format("%d", entry.skill))
-                    cell.skill:SetTextColor(0.87, 0.89, 0.83)
-                    cell.skill:Show()
-                    cell.maxIcon:Hide()
-                    skillReserve = CELL_SKILL_WIDTH
-                else
-                    cell.skill:SetText("")
-                    cell.skill:Hide()
-                    cell.maxIcon:Hide()
-                    skillReserve = 0
-                end
-
-                local btnReserve = (not maxSkillOnly or showRecipes or skillReserve > 0) and (CELL_BUTTON_SIZE + 4) or 4
-                cell.label:SetWidth(math.max(30, layout.colW - CELL_ICON_SIZE - 4 - btnReserve - skillReserve))
-                cell:Show()
-            else
-                cell.btn.canOpen = false
-                cell:Hide()
-            end
-        end
-
-        if layout.singleProf then
-            local singleEntry = player.profs[1]
-            local spec = (singleEntry and singleEntry.spec ~= "") and singleEntry.spec or "-"
-            row.specText:ClearAllPoints()
-            row.specText:SetPoint("LEFT", row, "LEFT", layout.specX, 0)
-            row.specText:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-            row.specText:SetText(spec)
-            if spec == "-" then
-                row.specText:SetTextColor(0.55, 0.59, 0.50)
-            else
-                row.specText:SetTextColor(0.75, 0.78, 0.70)
-            end
-            row.specText:Show()
-        else
-            row.specText:Hide()
-        end
-
-        row:Show()
-    end
-
-    for i = count + 1, #rowPool do
-        rowPool[i].player = nil
-        rowPool[i]:Hide()
-    end
-
-    scrollChild:SetHeight(math.max(1, count * ROW_HEIGHT))
-
-    if emptyText then
-        if count == 0 then
-            emptyText:Show()
-        else
-            emptyText:Hide()
-        end
-    end
-
-    if statusText then
-        if maxSkillOnly then
-            statusText:SetText(string.format("%d von %d angezeigt · Max-Skill (%d)", count, totalUnique, maxThreshold))
-        else
-            statusText:SetText(string.format("%d von %d angezeigt", count, totalUnique))
-        end
-    end
-
-    if resetScroll then
-        scrollFrame:SetVerticalScroll(0)
-    else
-        local maxScroll = scrollFrame:GetVerticalScrollRange() or 0
-        local current = scrollFrame:GetVerticalScroll() or 0
-        if current > maxScroll then
-            scrollFrame:SetVerticalScroll(maxScroll)
-        end
-    end
-end
-
--- Berufe, die ausgewählt werden können (alphabetisch)
+-- Berufe für die Tabs (alphabetisch nach Anzeigename)
 local function GetProfessionOptions()
     local keys = {}
     local seen = {}
@@ -923,10 +352,580 @@ local function GetProfessionOptions()
     return list
 end
 
+-- Anzahl Chars je Beruf und davon online (unabhängig von den Listenfiltern)
+local function ComputeProfessionStats()
+    local stats = {}
+    local craftersData = GetCraftersData()
+    local onlineMembers = ns:GetOnlineGuildMembers()
+    if type(craftersData) ~= "table" then
+        return stats
+    end
+    for profKey, entries in pairs(craftersData) do
+        local seen = {}
+        local total, online = 0, 0
+        if type(entries) == "table" then
+            for _, e in ipairs(entries) do
+                if type(e) == "table" and type(e.name) == "string" and e.name ~= "" and not seen[e.name] then
+                    seen[e.name] = true
+                    total = total + 1
+                    if onlineMembers[e.name] == true then
+                        online = online + 1
+                    end
+                end
+            end
+        end
+        stats[profKey] = { total = total, online = online }
+    end
+    return stats
+end
+
+local function EnsureSelectedProfession(stats)
+    local options = GetProfessionOptions()
+    local valid = false
+    for _, opt in ipairs(options) do
+        if opt.key == selectedProfession then
+            valid = true
+            break
+        end
+    end
+    if valid then
+        return
+    end
+    -- Standard: erster Beruf (alphabetisch), der Handwerker hat
+    selectedProfession = options[1] and options[1].key or nil
+    for _, opt in ipairs(options) do
+        local st = stats and stats[opt.key]
+        if st and st.total > 0 then
+            selectedProfession = opt.key
+            break
+        end
+    end
+end
+
+local function IsSortKeyVisible(key)
+    return key == "name" or key == "skill"
+end
+
+local function SanitizeSortKey()
+    if sortKey and not IsSortKeyVisible(sortKey) then
+        sortKey = nil
+        sortAsc = true
+        ns:SetFilterString("crafters", "sortKey", nil)
+        ns:SetFilter("crafters", "sortAsc", true)
+    end
+end
+
+-- Main -> Twink, mit dem der Spieler gerade online ist (nur wenn nicht der Main selbst online ist)
+local function BuildOnlineTwinkMap()
+    local map = {}
+    if type(ns.GetMemberItems) == "function" then
+        for _, item in ipairs(ns:GetMemberItems() or {}) do
+            if item.onlineChar and item.onlineChar ~= item.main then
+                map[item.main] = item.onlineChar
+            end
+        end
+    end
+    return map
+end
+
+local function CollectFilteredEntries()
+    local results = {}
+    local twinkMap = BuildOnlineTwinkMap()
+    local guildClassesForTwink = ns:GetGuildClasses()
+    local craftersData = GetCraftersData()
+    if type(craftersData) ~= "table" or not selectedProfession then
+        return results
+    end
+
+    local onlineMembers = ns:GetOnlineGuildMembers()
+    local guildClasses = ns:GetGuildClasses()
+    local needle = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$"))
+    local maxThreshold = ns.MAX_PROFESSION_SKILL or 300
+    local profMeta = GetProfessionMeta(selectedProfession)
+    local entries = craftersData[selectedProfession]
+    if type(entries) ~= "table" then
+        return results
+    end
+
+    local players = {}
+    for _, entry in ipairs(entries) do
+        if type(entry) == "table" and type(entry.name) == "string" and entry.name ~= "" and not players[entry.name] then
+            local isOnline = onlineMembers[entry.name] == true
+            local skillNum = tonumber(entry.skill)
+            local entryAtMax = skillNum ~= nil and skillNum >= maxThreshold
+            local classOk = true
+            if classFilter then
+                classOk = (guildClasses[entry.name] or entry.class) == classFilter
+            end
+            if classOk and (not onlineOnly or isOnline) and (not maxSkillOnly or entryAtMax) then
+                local matches = true
+                if needle ~= "" then
+                    matches = ns:LowerUTF8(entry.name):find(needle, 1, true) ~= nil
+                end
+                if matches then
+                    local player = {
+                        name = entry.name,
+                        nameLower = ns:LowerUTF8(entry.name),
+                        class = entry.class,
+                        isOnline = isOnline,
+                        twink = twinkMap[entry.name],
+                        twinkClass = twinkMap[entry.name] and guildClassesForTwink[twinkMap[entry.name]] or nil,
+                        entry = {
+                            profKey = selectedProfession,
+                            profLabel = profMeta.label,
+                            skill = skillNum or 0,
+                            skillKnown = skillNum ~= nil,
+                            maxSkill = tonumber(entry.maxSkill) or maxThreshold,
+                            source = entry.source,
+                            atMax = entryAtMax,
+                        },
+                    }
+                    if ns.Professions and type(ns.Professions.GetAddonLastSeen) == "function" then
+                        player.addonSeen, player.isSelf = ns.Professions:GetAddonLastSeen(entry.name)
+                        player.addonCraft = ns.Professions:HasProfessionReport(entry.name)
+                    end
+                    players[entry.name] = player
+                    table.insert(results, player)
+                end
+            end
+        end
+    end
+
+    if sortKey and IsSortKeyVisible(sortKey) then
+        local function Value(player)
+            if sortKey == "name" then
+                return player.nameLower
+            end
+            if player.entry.skillKnown then
+                return player.entry.skill
+            end
+            return nil
+        end
+        table.sort(results, function(a, b)
+            local va, vb = Value(a), Value(b)
+            if va ~= vb then
+                if va == nil then
+                    return false
+                elseif vb == nil then
+                    return true
+                end
+                if sortAsc then
+                    return va < vb
+                end
+                return va > vb
+            end
+            return a.nameLower < b.nameLower
+        end)
+        return results
+    end
+    table.sort(results, function(a, b)
+        if a.isOnline ~= b.isOnline then
+            return a.isOnline
+        end
+        if a.entry.skill ~= b.entry.skill then
+            return a.entry.skill > b.entry.skill
+        end
+        return a.nameLower < b.nameLower
+    end)
+
+    return results
+end
+
+local function UpdateHeaders(layout)
+    if not headerFrame then
+        return
+    end
+    nameHeaderText:SetWidth(math.max(40, layout.nameW - ADDON_ICON_SIZE - 4))
+    ns.UI:ApplySortLabel(nameHeaderText, "Name", sortKey == "name", sortAsc)
+    addonHeaderBtn:ClearAllPoints()
+    addonHeaderBtn:SetPoint("LEFT", headerFrame, "LEFT", NAME_X + layout.nameW - ADDON_ICON_SIZE, 0)
+
+    twinkHeaderText:ClearAllPoints()
+    twinkHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.twinkX, 0)
+    twinkHeaderText:SetWidth(layout.nameW)
+
+    skillHeaderText:ClearAllPoints()
+    skillHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.skillX, 0)
+    skillHeaderText:SetWidth(SKILL_W)
+    ns.UI:ApplySortLabel(skillHeaderText, "Skill", sortKey == "skill", sortAsc)
+
+    bookHeaderText:ClearAllPoints()
+    bookHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.bookX, 0)
+
+end
+
+-- Beruf-Tabs links: Name, Anzahl online/gesamt und Balken (gesamt hell, online grün)
+local function LayoutTabs()
+    if not tabPanel then
+        return
+    end
+    local n = #tabOrder
+    if n == 0 then
+        return
+    end
+    local h = tabPanel:GetHeight() or 0
+    local avail = h - TAB_HEADER_H - 10
+    local tabH = math.floor(math.max(30, math.min(44, avail / n)))
+    for i, key in ipairs(tabOrder) do
+        local btn = tabButtons[key]
+        btn:SetHeight(tabH - 6)
+        btn:ClearAllPoints()
+        btn:SetPoint("TOPLEFT", tabPanel, "TOPLEFT", 6, -(TAB_HEADER_H + 4 + (i - 1) * tabH))
+        btn:SetPoint("TOPRIGHT", tabPanel, "TOPRIGHT", -6, -(TAB_HEADER_H + 4 + (i - 1) * tabH))
+    end
+end
+
+local function CreateProfessionTab(key)
+    local meta = GetProfessionMeta(key)
+    local btn = CreateFrame("Button", nil, tabPanel)
+    btn.profKey = key
+    btn:RegisterForClicks("LeftButtonUp")
+
+    btn.bg = btn:CreateTexture(nil, "BACKGROUND")
+    btn.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
+    btn.bg:SetAllPoints(btn)
+
+    btn.edges = {}
+    for i = 1, 4 do
+        local e = btn:CreateTexture(nil, "BORDER")
+        e:SetTexture("Interface\\Buttons\\WHITE8x8")
+        btn.edges[i] = e
+    end
+    do
+        local px = ns:PixelSize(btn.edges[1])
+        ns:PixelSize(btn.edges[2]); ns:PixelSize(btn.edges[3]); ns:PixelSize(btn.edges[4])
+        local e = btn.edges
+        e[1]:SetHeight(px); e[1]:SetPoint("TOPLEFT"); e[1]:SetPoint("TOPRIGHT")
+        e[2]:SetHeight(px); e[2]:SetPoint("BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT")
+        e[3]:SetWidth(px); e[3]:SetPoint("TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT")
+        e[4]:SetWidth(px); e[4]:SetPoint("TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT")
+    end
+
+    btn.mark = btn:CreateTexture(nil, "ARTWORK")
+    btn.mark:SetTexture("Interface\\Buttons\\WHITE8x8")
+    btn.mark:SetWidth(4)
+    btn.mark:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
+    btn.mark:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
+
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture("Interface\\Buttons\\WHITE8x8")
+    hl:SetVertexColor(1, 1, 1, 0.08)
+    hl:SetAllPoints(btn)
+
+    btn.icon = btn:CreateTexture(nil, "ARTWORK")
+    btn.icon:SetSize(14, 14)
+    btn.icon:SetPoint("TOPLEFT", btn, "TOPLEFT", 9, -3)
+    btn.icon:SetTexture(meta.icon)
+    btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+    btn.count = btn:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    btn.count:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -8, -5)
+    btn.count:SetJustifyH("RIGHT")
+
+    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 5, 0)
+    btn.label:SetPoint("RIGHT", btn.count, "LEFT", -4, 0)
+    btn.label:SetJustifyH("LEFT")
+    btn.label:SetWordWrap(false)
+    btn.label:SetText(meta.label)
+
+    btn.barBg = btn:CreateTexture(nil, "ARTWORK")
+    btn.barBg:SetTexture("Interface\\Buttons\\WHITE8x8")
+    btn.barBg:SetVertexColor(0.06, 0.08, 0.07, 1)
+    btn.barBg:SetHeight(6)
+    btn.barBg:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 9, 5)
+    btn.barBg:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -8, 5)
+
+    btn.barTotal = btn:CreateTexture(nil, "OVERLAY", nil, 1)
+    btn.barTotal:SetTexture("Interface\\Buttons\\WHITE8x8")
+    btn.barTotal:SetVertexColor(0.55, 0.60, 0.50, 0.95)
+    btn.barTotal:SetHeight(6)
+    btn.barTotal:SetPoint("BOTTOMLEFT", btn.barBg, "BOTTOMLEFT", 0, 0)
+
+    btn.barOnline = btn:CreateTexture(nil, "OVERLAY", nil, 2)
+    btn.barOnline:SetTexture("Interface\\Buttons\\WHITE8x8")
+    btn.barOnline:SetVertexColor(0.30, 0.82, 0.36, 1)
+    btn.barOnline:SetHeight(6)
+    btn.barOnline:SetPoint("BOTTOMLEFT", btn.barBg, "BOTTOMLEFT", 0, 0)
+
+    btn:SetScript("OnEnter", function(self)
+        if not GameTooltip then
+            return
+        end
+        local st = self.stat or { total = 0, online = 0 }
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine(GetProfessionMeta(self.profKey).label, 0.72, 0.77, 0.63)
+        GameTooltip:AddLine(string.format("%d Chars mit diesem Beruf", st.total), 1, 1, 1)
+        GameTooltip:AddLine(string.format("%d davon online", st.online), 0.30, 0.82, 0.36)
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+    btn:SetScript("OnClick", function(self)
+        if selectedProfession ~= self.profKey then
+            selectedProfession = self.profKey
+            ns:SetFilterString("crafters", "profession", self.profKey)
+            SanitizeSortKey()
+            lastRenderKey = nil
+            if ns.CraftersRefresh then
+                ns.CraftersRefresh(true)
+            end
+        end
+    end)
+    return btn
+end
+
+local function RefreshTabs(stats)
+    if not tabPanel then
+        return
+    end
+    local options = GetProfessionOptions()
+    tabOrder = {}
+    local maxTotal = 1
+    for _, opt in ipairs(options) do
+        tabOrder[#tabOrder + 1] = opt.key
+        local st = stats[opt.key]
+        if st and st.total > maxTotal then
+            maxTotal = st.total
+        end
+    end
+    for _, opt in ipairs(options) do
+        if not tabButtons[opt.key] then
+            tabButtons[opt.key] = CreateProfessionTab(opt.key)
+        end
+    end
+
+    local barW = math.max(10, TAB_W - 6 - 6 - 9 - 8)
+    for _, opt in ipairs(options) do
+        local btn = tabButtons[opt.key]
+        local st = stats[opt.key] or { total = 0, online = 0 }
+        btn.stat = st
+        local active = (opt.key == selectedProfession)
+        local c = PROF_COLORS[opt.key] or { 0.66, 0.70, 0.58 }
+        local er, eg, eb = 0.29, 0.33, 0.31
+        if active then
+            er, eg, eb = 0.66, 0.70, 0.58
+        end
+        for _, e in ipairs(btn.edges) do
+            e:SetVertexColor(er, eg, eb, 1)
+        end
+        if active then
+            btn.bg:SetVertexColor(0.30, 0.34, 0.31, 1)
+            btn.mark:SetVertexColor(c[1], c[2], c[3], 1)
+            btn.label:SetTextColor(0.97, 0.98, 0.93)
+        else
+            btn.bg:SetVertexColor(0.15, 0.18, 0.17, 1)
+            btn.mark:SetVertexColor(c[1], c[2], c[3], 0.55)
+            if st.total > 0 then
+                btn.label:SetTextColor(0.84, 0.87, 0.80)
+            else
+                btn.label:SetTextColor(0.45, 0.48, 0.43)
+            end
+        end
+        btn.icon:SetAlpha(st.total > 0 and 1 or 0.45)
+        btn.count:SetText(string.format("|cff4dd95c%d|r|cffa6ad94 / %d|r", st.online, st.total))
+
+        if st.total > 0 then
+            btn.barTotal:SetWidth(math.max(2, math.floor(barW * st.total / maxTotal)))
+            btn.barTotal:Show()
+        else
+            btn.barTotal:Hide()
+        end
+        if st.online > 0 then
+            btn.barOnline:SetWidth(math.max(2, math.floor(barW * st.online / maxTotal)))
+            btn.barOnline:Show()
+        else
+            btn.barOnline:Hide()
+        end
+        btn:Show()
+    end
+    for key, btn in pairs(tabButtons) do
+        local found = false
+        for _, k in ipairs(tabOrder) do
+            if k == key then
+                found = true
+                break
+            end
+        end
+        if not found then
+            btn:Hide()
+        end
+    end
+    LayoutTabs()
+end
+
+local function RefreshList(resetScroll)
+    if not scrollFrame or not scrollChild then
+        return
+    end
+
+    ns:GetRoster()
+    UpdateCraftersHeaderStat()
+
+    local layout = ComputeLayout(currentAvailWidth)
+    local stats = ComputeProfessionStats()
+    EnsureSelectedProfession(stats)
+    local renderKey = table.concat({
+        ns.rosterVersion or 0,
+        ns.syncVersion or 0,
+        ns.clubVersion or 0,
+        tostring(selectedProfession),
+        searchQuery or "",
+        onlineOnly and "1" or "0",
+        maxSkillOnly and "1" or "0",
+        tostring(classFilter),
+        tostring(sortKey) .. (sortAsc and "a" or "d"),
+        layout.availWidth,
+    }, "|")
+
+    if not resetScroll and renderKey == lastRenderKey then
+        return
+    end
+    lastRenderKey = renderKey
+
+    RefreshTabs(stats)
+    UpdateHeaders(layout)
+
+    local items = CollectFilteredEntries()
+    local count = #items
+    local maxThreshold = ns.MAX_PROFESSION_SKILL or 300
+    local profTotal = (stats[selectedProfession] and stats[selectedProfession].total) or 0
+
+    for i = 1, count do
+        local player = items[i]
+        local entry = player.entry
+        local row = GetOrCreateRow(i)
+        row.player = player
+
+        if player.isOnline then
+            row.onlineDot:SetTexture("Interface\\FriendsFrame\\StatusIcon-Online")
+        else
+            row.onlineDot:SetTexture("Interface\\FriendsFrame\\StatusIcon-Offline")
+        end
+
+        local r, g, b = ns:GetClassColor(player.class)
+        row.nameText:SetWidth(math.max(40, layout.nameW - ADDON_ICON_SIZE - 4))
+        row.nameText:SetText(player.name)
+        row.nameText:SetTextColor(r, g, b)
+
+        row.addonIcon:ClearAllPoints()
+        row.addonIcon:SetPoint("LEFT", row, "LEFT", NAME_X + layout.nameW - ADDON_ICON_SIZE, 0)
+        if player.addonSeen then
+            row.addonIcon:Show()
+            row.addonHit:Show()
+        else
+            row.addonIcon:Hide()
+            row.addonHit:Hide()
+        end
+
+        row.twinkText:ClearAllPoints()
+        row.twinkText:SetPoint("LEFT", row, "LEFT", layout.twinkX, 0)
+        row.twinkText:SetWidth(layout.nameW)
+        if player.twink then
+            local tr, tg, tb = ns:GetClassColor(player.twinkClass)
+            row.twinkText:SetText(player.twink)
+            row.twinkText:SetTextColor(tr, tg, tb)
+        else
+            row.twinkText:SetText("")
+        end
+
+        row.skillText:ClearAllPoints()
+        row.skillText:SetPoint("LEFT", row, "LEFT", layout.skillX, 0)
+        if entry.skillKnown then
+            row.skillText:SetText(string.format("%d", entry.skill))
+            if entry.skill >= maxThreshold then
+                row.skillText:SetTextColor(0.50, 0.88, 0.50)
+            else
+                row.skillText:SetTextColor(0.87, 0.89, 0.83)
+            end
+        else
+            row.skillText:SetText("-")
+            row.skillText:SetTextColor(0.55, 0.59, 0.50)
+        end
+
+        row:Show()
+    end
+
+    for i = count + 1, #rowPool do
+        rowPool[i].player = nil
+        rowPool[i]:Hide()
+    end
+
+    scrollChild:SetHeight(math.max(1, count * ROW_HEIGHT))
+
+    if emptyText then
+        if count == 0 then
+            emptyText:Show()
+        else
+            emptyText:Hide()
+        end
+    end
+
+    if statusText then
+        if maxSkillOnly then
+            statusText:SetText(string.format("%d von %d angezeigt · Max-Skill (%d)", count, profTotal, maxThreshold))
+        else
+            statusText:SetText(string.format("%d von %d angezeigt", count, profTotal))
+        end
+    end
+
+    if resetScroll then
+        scrollFrame:SetVerticalScroll(0)
+    else
+        local maxScroll = scrollFrame:GetVerticalScrollRange() or 0
+        local current = scrollFrame:GetVerticalScroll() or 0
+        if current > maxScroll then
+            scrollFrame:SetVerticalScroll(maxScroll)
+        end
+    end
+end
+
 local function Build(parent)
     rootFrame = parent
+    ns.CraftersRefresh = RefreshList
 
-    local controlsY = -8
+    -- links: Beruf-Tabs über die volle Höhe
+    local tabTemplate = BackdropTemplateMixin and "BackdropTemplate" or nil
+    tabPanel = CreateFrame("Frame", nil, parent, tabTemplate)
+    tabPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+    tabPanel:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
+    tabPanel:SetWidth(TAB_W)
+    if type(tabPanel.SetBackdrop) == "function" then
+        tabPanel:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8x8",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        tabPanel:SetBackdropColor(0.09, 0.11, 0.10, ns.UI:GetOpacity())
+        ns.UI:RegisterBackdrop(tabPanel, 0.09, 0.11, 0.10)
+        tabPanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
+    end
+    tabPanel:SetScript("OnSizeChanged", function()
+        LayoutTabs()
+    end)
+
+    local tabTitle = tabPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    tabTitle:SetPoint("TOPLEFT", tabPanel, "TOPLEFT", 12, -9)
+    tabTitle:SetText("Berufe")
+    tabTitle:SetTextColor(0.66, 0.70, 0.58)
+    local tabLegend = tabPanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    tabLegend:SetPoint("TOPRIGHT", tabPanel, "TOPRIGHT", -12, -10)
+    tabLegend:SetText("|cff4dd95conline|r |cffa6ad94/ gesamt|r")
+
+    -- rechts: Filter und Spielerliste
+    local main = CreateFrame("Frame", nil, parent)
+    main:SetPoint("TOPLEFT", parent, "TOPLEFT", TAB_W + 8, 0)
+    main:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+    parent = main
+
+    local controlsY = -2
 
     local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     -- zweite Zeile: Suchfeld links, "x von y angezeigt" rechts; erste Zeile nur Filter
@@ -942,7 +941,7 @@ local function Build(parent)
 
     local placeholder = searchBox:CreateFontString(nil, "ARTWORK", "GameFontDisable")
     placeholder:SetPoint("LEFT", searchBox, "LEFT", 4, 0)
-    placeholder:SetText("Name, Beruf, Spez...")
+    placeholder:SetText("Name...")
     -- Suchfeld so breit, dass der Beispieltext nicht darüber hinausgeht
     searchBox:SetWidth(ns.UI:GetSearchBoxWidth(parent))
 
@@ -1001,23 +1000,12 @@ local function Build(parent)
     maxLabel:SetTextColor(0.87, 0.89, 0.83)
 
     classFilter = ns:GetFilterString("crafters", "class")
-    do
-        local savedProf = ns:GetFilterString("crafters", "profession")
-        if savedProf then
-            local known = PROFESSIONS[savedProf] ~= nil
-            if not known then
-                for _, opt in ipairs(GetProfessionOptions()) do
-                    if opt.key == savedProf then
-                        known = true
-                    end
-                end
-            end
-            selectedProfession = known and savedProf or "all"
-        end
+    selectedProfession = ns:GetFilterString("crafters", "profession")
+    if selectedProfession == "all" then
+        selectedProfession = nil
     end
     do
-        local savedSort = ns:GetFilterString("crafters", "sortKey")
-        sortKey = savedSort
+        sortKey = ns:GetFilterString("crafters", "sortKey")
         sortAsc = ns:GetFilter("crafters", "sortAsc", true)
         SanitizeSortKey()
     end
@@ -1025,25 +1013,16 @@ local function Build(parent)
     maxCheck:SetScript("OnClick", function(self)
         maxSkillOnly = self:GetChecked() and true or false
         ns:SetFilter("crafters", "maxSkill", maxSkillOnly)
-        SanitizeSortKey()
         RefreshList(true)
     end)
-
-    local professionDropdown = ns.UI:CreateDropdown(parent, 160, "Alle Berufe",
-        selectedProfession ~= "all" and selectedProfession or nil, GetProfessionOptions, function(key)
-            selectedProfession = key or "all"
-            ns:SetFilterString("crafters", "profession", key)
-            SanitizeSortKey()
-            RefreshList(true)
-        end)
-    professionDropdown:SetPoint("LEFT", maxLabel, "RIGHT", 8, 0)
 
     classDropdown = ns.UI:CreateClassDropdown(parent, 134, classFilter, function(token)
         classFilter = token
         ns:SetFilterString("crafters", "class", token)
         RefreshList(true)
     end)
-    classDropdown:SetPoint("LEFT", professionDropdown, "RIGHT", 8, 0)
+    classDropdown:SetPoint("LEFT", maxLabel, "RIGHT", 8, 0)
+
 
     statusText = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     statusText:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -4, controlsY - 37)
@@ -1087,6 +1066,9 @@ local function Build(parent)
     end
 
     nameHeaderText = HeaderText(NAME_X, 160, "Name")
+    twinkHeaderText = HeaderText(0, 150, "Twink")
+    skillHeaderText = HeaderText(0, SKILL_W, "Skill")
+    bookHeaderText = HeaderText(0, 60, "Rezepte")
 
     addonHeaderBtn = CreateFrame("Frame", nil, headerFrame)
     addonHeaderBtn:SetSize(ADDON_ICON_SIZE - 2, ADDON_ICON_SIZE - 2)
@@ -1111,16 +1093,6 @@ local function Build(parent)
         end
     end)
 
-    for column = 1, MAX_CELLS do
-        headerGroups[column] = {
-            title = HeaderText(0, 110, "Beruf " .. column),
-            skill = HeaderText(0, math.max(46, CELL_SKILL_WIDTH), "Skill", "RIGHT"),
-        }
-    end
-
-    specHeaderText = HeaderText(0, 140, "Spezialisierung")
-    specHeaderText:Hide()
-
     local function SetSort(key)
         if sortKey == key then
             if sortAsc then
@@ -1136,28 +1108,15 @@ local function Build(parent)
         ns:SetFilterString("crafters", "sortKey", sortKey)
         ns:SetFilter("crafters", "sortAsc", sortAsc)
         RefreshList(true)
-        if currentAvailWidth then
-            UpdateHeaders(ComputeLayout(currentAvailWidth))
-        end
+        UpdateHeaders(ComputeLayout(currentAvailWidth))
     end
 
     ns.UI:AttachSortButton(headerFrame, nameHeaderText, function()
         SetSort("name")
     end)
-    for column = 1, MAX_CELLS do
-        local group = headerGroups[column]
-        sortButtons.prof[column] = ns.UI:AttachSortButton(headerFrame, group.title, function()
-            SetSort("prof" .. column)
-        end)
-        sortButtons.skill[column] = ns.UI:AttachSortButton(headerFrame, group.skill, function()
-            SetSort("skill" .. column)
-        end)
-    end
-    sortButtons.spec = ns.UI:AttachSortButton(headerFrame, specHeaderText, function()
-        SetSort("spec")
+    ns.UI:AttachSortButton(headerFrame, skillHeaderText, function()
+        SetSort("skill")
     end)
-    sortButtons.spec:Hide()
-
     local headerLine = listPanel:CreateTexture(nil, "ARTWORK")
     headerLine:SetTexture("Interface\\Buttons\\WHITE8x8")
     headerLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
@@ -1227,8 +1186,8 @@ local function Build(parent)
         onlineOnly, maxSkillOnly = false, true
         onlineCheck:SetChecked(false)
         maxCheck:SetChecked(true)
-        selectedProfession = "all"
-        professionDropdown:SetValue(nil)
+        selectedProfession = nil
+        ns:SetFilterString("crafters", "profession", nil)
         classFilter = nil
         classDropdown:SetValue(nil)
         sortKey, sortAsc = nil, true
