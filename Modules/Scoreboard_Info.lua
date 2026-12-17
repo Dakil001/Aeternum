@@ -66,7 +66,7 @@ local function BuildBlocks(sub)
         kind = "table",
         header = { "Aktivität", "Punkte", "Bedingung" },
         rows = {
-            { "Raid-Boss", FormatPoints(P.raid), string.format("mind. %s Gildenmitglieder im Schlachtzug; der Kill zählt für alle Gildenmitglieder, die dabei waren; fehlende Raid-Kills aus den Blizzard-Daten ergänzen die Gesamtwertung für Spieler mit Addon", Pct(R.raidShare)) },
+            { "Raid-Boss", FormatPoints(P.raid), string.format("mind. %s Gildenmitglieder im Schlachtzug; der Kill zählt für alle Gildenmitglieder, die dabei waren", Pct(R.raidShare)) },
             { "Weltboss", FormatPoints(P.world), string.format("mind. %s Gildenmitglieder in Gruppe/Schlachtzug", Pct(R.worldShare)) },
             { "Dungeon-Boss", FormatPoints(P.dungeon), string.format("mind. %d Gildenmitglieder in der Gruppe, Boss und alle Mitspieler im Levelbereich", R.dungeonMinGuild) },
             { "Elite-Kill (offene Welt)", FormatPoints(P.elite), group },

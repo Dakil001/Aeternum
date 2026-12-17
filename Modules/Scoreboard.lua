@@ -1138,43 +1138,6 @@ local function BuildCharMap()
     return map
 end
 
--- Charaktere von Spielern, die das Addon haben (Main oder ein Twink wurde als Addon-Nutzer gesehen
--- oder ist der eigene Charakter).
-local function BuildAddonChars()
-    local set = {}
-    local seen = type(AeternumDB) == "table" and AeternumDB.addonUsers or {}
-    local own = ns:GetOwnName()
-    local function HasAddon(name)
-        return name == own or (type(seen) == "table" and seen[name] ~= nil)
-    end
-    local items = type(ns.GetMemberItems) == "function" and ns:GetMemberItems() or {}
-    for _, item in ipairs(items or {}) do
-        local chars = { item.main }
-        for _, twink in ipairs(item.otherTwinks or {}) do
-            chars[#chars + 1] = twink
-        end
-        local any = false
-        for _, name in ipairs(chars) do
-            if HasAddon(name) then
-                any = true
-                break
-            end
-        end
-        if any then
-            for _, name in ipairs(chars) do
-                set[name] = true
-            end
-        end
-    end
-    for name in pairs(type(seen) == "table" and seen or {}) do
-        set[name] = true
-    end
-    if own then
-        set[own] = true
-    end
-    return set
-end
-
 local function PeriodMatches(mk, mode, year, month)
     if mode == "month" then
         return mk == MonthKey(year, month)
@@ -1201,7 +1164,6 @@ local function Aggregate(sub, mode, year, month)
 
     if store then
         local addonKills = {}
-        local addonChars = sub == "guild" and BuildAddonChars() or nil
         for name, months in pairs(store.chars) do
             local item = map[name]
             if item then
@@ -1235,27 +1197,14 @@ local function Aggregate(sub, mode, year, month)
             end
         end
 
-        if mode == "total" then
-            -- Blizzard-Daten haben kein verlässliches Kill-Datum je Kill und ergänzen daher rein lokal in "Gesamt".
-            if sub == "raid" then
-                for name, count in pairs(GetBlizzTotals()) do
-                    local item = map[name]
-                    local extra = count - (addonKills[name] or 0)
-                    if item and extra > 0 then
-                        local e = Entry(item)
-                        e.value = e.value + extra
-                    end
-                end
-            elseif sub == "guild" then
-                for name, count in pairs(GetBlizzTotals()) do
-                    local item = map[name]
-                    local extra = count - (addonKills[name] or 0)
-                    if item and addonChars[name] and extra > 0 then
-                        local e = Entry(item)
-                        local pts = extra * SB.RULES.points.raid
-                        e.cats.raid = (e.cats.raid or 0) + pts
-                        e.value = e.value + pts
-                    end
+        if mode == "total" and sub == "raid" then
+            -- Blizzard-Daten haben kein verlässliches Kill-Datum je Kill und ergänzen daher rein lokal im Raidscore ("Gesamt").
+            for name, count in pairs(GetBlizzTotals()) do
+                local item = map[name]
+                local extra = count - (addonKills[name] or 0)
+                if item and extra > 0 then
+                    local e = Entry(item)
+                    e.value = e.value + extra
                 end
             end
         end
