@@ -108,6 +108,7 @@ ns.Recipes.alchemy = {
     [13511] = { nameDE = "Fläschchen mit destillierter Weisheit", kind = "item" },
     [13512] = { nameDE = "Fläschchen mit oberster Macht", kind = "item" },
     [274274] = { nameDE = "Fläschchen der natürlichen Aggression", kind = "item" },
+    [274273] = { nameDE = "Fläschchen der natürlichen Genauigkeit", kind = "item" },
     [274275] = { nameDE = "Fläschchen der natürlichen Präzision", kind = "item" },
     -- Elixiere
     [9264] = { nameDE = "Elixier der Schattenmacht", kind = "item" },
@@ -121,12 +122,19 @@ ns.Recipes.alchemy = {
     [250341] = { nameDE = "Großes Magierblutelixier", kind = "item" },
     [250343] = { nameDE = "Elixier der Naturmacht", kind = "item" },
     [250351] = { nameDE = "Elixier des Grizzlybären", kind = "item" },
+    [250348] = { nameDE = "Elixier des Wals", kind = "item" },
+    [9206] = { nameDE = "Elixier der großen Stärke", kind = "item" },
+    [250335] = { nameDE = "Elixier der großen Seelenstärke", kind = "item" },
+    [6373] = { nameDE = "Elixier der Feuermacht", kind = "item" },
+    [21546] = { nameDE = "Elixier der heiligen Kraft", kind = "item" },
+    [9187] = { nameDE = "Elixier der großen Beweglichkeit", kind = "item" },
     -- Tränke
     [13442] = { nameDE = "Mächtiger Wuttrank", kind = "item" },
     [13444] = { nameDE = "Erheblicher Manatrank", kind = "item" },
     [13446] = { nameDE = "Erheblicher Heiltrank", kind = "item" },
     [18253] = { nameDE = "Erheblicher Verjüngungstrank", kind = "item" },
     [250937] = { nameDE = "Erheblicher Trank des Zauberschlags", kind = "item" },
+    [13455] = { nameDE = "Großer Steinschildtrank", kind = "item" },
     [250943] = { nameDE = "Erheblicher Trank der Raserei", kind = "item" },
     [250949] = { nameDE = "Erheblicher Trank des Heilers", kind = "item" },
     -- Transmutationen (mit Abklingzeit)

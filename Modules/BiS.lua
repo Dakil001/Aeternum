@@ -67,6 +67,9 @@ local SetupModelControls, ApplyBackground
 local slotButtons = {}
 local rowPool = {}
 local classDropdown
+local consumableMode = false
+local consBtn, enchTab, consHeaders, consEmpty = nil, nil, {}, {}
+local consRows = { {}, {}, {} }
 local specButtons = {}
 local headingText, subText, emptyText
 local classHost, specHost
@@ -529,12 +532,168 @@ local function GetRow(index)
     return row
 end
 
+local CONS_GROUPS = {
+    { key = "flask", label = "Fläschchen" },
+    { key = "elixir", label = "Elixiere" },
+    { key = "potion", label = "Tränke" },
+}
+
+local function GetConsumables()
+    local data = type(ns.BiSConsumables) == "table" and ns.BiSConsumables[selectedClass] or nil
+    return type(data) == "table" and data[selectedSpec] or nil
+end
+
+local function GetConsRow(col, index)
+    local row = consRows[col][index]
+    if row then
+        return row
+    end
+    row = CreateFrame("Button", nil, detailPanel)
+    row:SetHeight(ROW_H)
+    row:RegisterForClicks("LeftButtonUp")
+
+    local sep = row:CreateTexture(nil, "BORDER")
+    sep:SetTexture(WHITE)
+    sep:SetVertexColor(0.55, 0.60, 0.52, 0.28)
+    sep:SetHeight(ns:PixelSize(sep))
+    sep:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+    sep:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
+
+    local hl = row:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE)
+    hl:SetVertexColor(0.66, 0.70, 0.58, 0.12)
+    hl:SetAllPoints(row)
+
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(30, 30)
+    row.icon:SetPoint("LEFT", row, "LEFT", 4, 0)
+    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+
+    row.name = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+    row.name:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+    row.name:SetJustifyH("LEFT")
+    row.name:SetHeight(ROW_H - 4)
+
+    row:SetScript("OnEnter", function(self)
+        if self.entryId then
+            ShowLinkTooltip(self, self.entryId, self.entryKind, "ANCHOR_LEFT")
+        end
+    end)
+    row:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    row:SetScript("OnClick", function(self)
+        if not self.entryId then
+            return
+        end
+        if IsShiftKeyDown() then
+            InsertLink(self.entryId, self.entryKind)
+            return
+        end
+        if self.entrySource and ns.CraftersShowRecipe then
+            GameTooltip:Hide()
+            ns.CraftersShowRecipe(self.entryId, self.entrySource, self.entryName)
+        end
+    end)
+
+    consRows[col][index] = row
+    return row
+end
+
+-- Drei Spalten: Fläschchen, Elixiere, Tränke
+local function RefreshConsumables()
+    local data = GetConsumables()
+    local gap = 8
+    local width = math.floor(((detailPanel:GetWidth() or 600) - 16 - gap * 2) / 3)
+    for col, group in ipairs(CONS_GROUPS) do
+        local x = 8 + (col - 1) * (width + gap)
+        local header = consHeaders[col]
+        if not header then
+            header = detailPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+            header:SetTextColor(0.72, 0.77, 0.63)
+            consHeaders[col] = header
+            consEmpty[col] = detailPanel:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+        end
+        header:ClearAllPoints()
+        header:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", x + 4, -114)
+        header:SetText(group.label)
+        header:Show()
+
+        for _, row in ipairs(consRows[col]) do
+            row:Hide()
+        end
+        local ids = data and data[group.key] or nil
+        local count = type(ids) == "table" and #ids or 0
+        consEmpty[col]:ClearAllPoints()
+        consEmpty[col]:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", x + 4, -138)
+        consEmpty[col]:SetText("Keine Angabe")
+        consEmpty[col]:SetShown(count == 0)
+
+        for index = 1, count do
+            local id = ids[index]
+            local row = GetConsRow(col, index)
+            local entry, source = FindEntry(id)
+            local kind = entry and entry.kind or "item"
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", x, -(134 + (index - 1) * ROW_H))
+            row:SetWidth(width)
+            row.entryId, row.entryKind = id, kind
+            row.entrySource, row.entryName = source, entry and entry.nameDE or nil
+            row.icon:SetTexture(IconFor(id, kind))
+            row.name:SetText(entry and entry.nameDE or ("ID " .. tostring(id)))
+            if index == 1 then
+                row.name:SetTextColor(1, 0.85, 0.30)
+            else
+                row.name:SetTextColor(0.87, 0.89, 0.83)
+            end
+            row:Show()
+        end
+    end
+end
+
+local function HideConsumables()
+    for col = 1, #CONS_GROUPS do
+        if consHeaders[col] then
+            consHeaders[col]:Hide()
+        end
+        if consEmpty[col] then
+            consEmpty[col]:Hide()
+        end
+        for _, row in ipairs(consRows[col]) do
+            row:Hide()
+        end
+    end
+end
+
 local function RefreshDetail()
     if not detailPanel then
         return
     end
     local def = selectedSlot
     local choices = def and GetChoices(def.key) or nil
+
+    if consBtn then
+        StyleFlat(consBtn, consumableMode)
+    end
+    if enchTab then
+        StyleFlat(enchTab, not consumableMode)
+    end
+    if consumableMode then
+        for _, row in ipairs(rowPool) do
+            row:Hide()
+        end
+        emptyText:Hide()
+        headingText:SetText("Verbrauchsgüter")
+        if selectedClass and selectedSpec then
+            subText:SetText(ClassLabel(selectedClass) .. " – " .. (SPEC_LABEL[selectedSpec] or selectedSpec))
+        else
+            subText:SetText("")
+        end
+        RefreshConsumables()
+        return
+    end
+    HideConsumables()
 
     headingText:SetText(def and def.label or "")
     if selectedClass and selectedSpec then
@@ -941,6 +1100,7 @@ ns.BiSPage = ns.BiSPage or {}
 
 function ns.BiSPage.SelectSlot(def)
     selectedSlot = def
+    consumableMode = false
     RefreshSlots()
     RefreshDetail()
 end
@@ -992,9 +1152,34 @@ local function Build(parent)
         GameTooltip:Hide()
     end)
 
-    local tab = MakeFlatButton(parent, "Verzauberungen", 130)
-    tab:SetPoint("TOPLEFT", gearTab, "TOPRIGHT", 4, 0)
-    StyleFlat(tab, true)
+    enchTab = MakeFlatButton(parent, "Verzauberungen", 130)
+    enchTab:SetPoint("TOPLEFT", gearTab, "TOPRIGHT", 4, 0)
+    StyleFlat(enchTab, true)
+    enchTab:SetScript("OnClick", function()
+        if consumableMode then
+            consumableMode = false
+            ns.BiSPage.Refresh()
+        end
+    end)
+
+    consBtn = MakeFlatButton(parent, "Verbrauchsgüter", 130)
+    consBtn:SetPoint("TOPLEFT", enchTab, "TOPRIGHT", 4, 0)
+    StyleFlat(consBtn, false)
+    consBtn:SetScript("OnClick", function()
+        if not consumableMode then
+            consumableMode = true
+            ns.BiSPage.Refresh()
+        end
+    end)
+    consBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine("Verbrauchsgüter", 1, 0.82, 0)
+        GameTooltip:AddLine("Beste Fläschchen, Elixiere und Tränke der gewählten Spec.", 0.64, 0.67, 0.60, true)
+        GameTooltip:Show()
+    end)
+    consBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
 
     local body = CreateFrame("Frame", nil, parent)
     body:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -30)
@@ -1076,6 +1261,12 @@ local function Build(parent)
     classHost:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 10, -10)
     classHost:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -10, -10)
     classHost:SetHeight(24)
+
+    detailPanel:HookScript("OnSizeChanged", function()
+        if consumableMode then
+            RefreshDetail()
+        end
+    end)
 
     specHost = CreateFrame("Frame", nil, detailPanel)
     specHost:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 10, -40)
