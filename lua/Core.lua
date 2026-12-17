@@ -321,6 +321,7 @@ function ns:ResetUISettings()
     end
     AeternumDB.filters = nil
     AeternumDB.transparency = nil
+    AeternumDB.menuIcons = nil
     AeternumDB.point = nil
     AeternumDB.size = nil
     AeternumDB.minimapAngle = DEFAULT_MINIMAP_ANGLE
@@ -329,6 +330,9 @@ function ns:ResetUISettings()
     -- Offene Oberflaeche (Filter, Fenster, Regler) live auf Standard setzen
     for _, fn in ipairs(uiResetHandlers) do
         pcall(fn)
+    end
+    if ns.UI and type(ns.UI.ApplyMenuLayout) == "function" then
+        ns.UI:ApplyMenuLayout()
     end
     if ns.UI and type(ns.UI.UpdateMinimapButtonPosition) == "function" then
         ns.UI:UpdateMinimapButtonPosition()

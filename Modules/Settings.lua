@@ -4,11 +4,12 @@ local SLIDER_NAME = "AeternumTransparencySlider"
 
 local sliderRef
 local labelRef
+local iconsCheck
 local initializing = false
 
 if type(StaticPopupDialogs) == "table" then
     StaticPopupDialogs["AETERNUM_CONFIRM_RESET_SETTINGS"] = {
-        text = "Alle Aeternum-Einstellungen (Filter, Fensterbreite und -position, Transparenz, Minimap-Button) auf Standard zurücksetzen? Gespeicherte Daten bleiben erhalten.",
+        text = "Alle Aeternum-Einstellungen (Filter, Fensterbreite und -position, Transparenz, Menüsymbole, Minimap-Button) auf Standard zurücksetzen? Gespeicherte Daten bleiben erhalten.",
         button1 = "Ja",
         button2 = "Nein",
         OnAccept = function()
@@ -27,6 +28,9 @@ local function SyncSlider()
     end
     local current = math.floor(ns.UI:GetTransparency() * 100 + 0.5)
     initializing = true
+    if iconsCheck then
+        iconsCheck:SetChecked(ns.UI:GetMenuIcons())
+    end
     sliderRef:SetValue(current)
     labelRef:SetText(string.format("Transparenz des Fensters: %d %%", current))
     initializing = false
@@ -106,13 +110,28 @@ local function Build(parent)
         end
     end)
 
-    -- Abschnitt 2: Zurücksetzen
-    local reset = CreatePanel(-214, 120, "Zurücksetzen")
+    -- Abschnitt 2: Hauptmenü
+    local menu = CreatePanel(-214, 80, "Hauptmenü")
+
+    iconsCheck = CreateFrame("CheckButton", "AeternumMenuIconsCheck", menu, "UICheckButtonTemplate")
+    iconsCheck:SetSize(24, 24)
+    iconsCheck:SetPoint("TOPLEFT", menu, "TOPLEFT", 12, -36)
+    iconsCheck:SetChecked(ns.UI:GetMenuIcons())
+    local iconsLabel = menu:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    iconsLabel:SetPoint("LEFT", iconsCheck, "RIGHT", 4, 0)
+    iconsLabel:SetTextColor(0.87, 0.89, 0.83)
+    iconsLabel:SetText("Symbole im Hauptmenü anzeigen")
+    iconsCheck:SetScript("OnClick", function(self)
+        ns.UI:SetMenuIcons(self:GetChecked() and true or false)
+    end)
+
+    -- Abschnitt 3: Zurücksetzen
+    local reset = CreatePanel(-314, 120, "Zurücksetzen")
 
     local resetHint = reset:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     resetHint:SetPoint("TOPLEFT", reset, "TOPLEFT", 14, -40)
     resetHint:SetTextColor(0.75, 0.78, 0.70)
-    resetHint:SetText("Setzt Filter, Fensterbreite/-höhe, Position, Transparenz und Minimap-Button auf Standard.")
+    resetHint:SetText("Setzt Filter, Fensterbreite/-höhe, Position, Transparenz, Menüsymbole und Minimap-Button auf Standard.")
 
     local resetButton = CreateFrame("Button", "AeternumResetSettingsButton", reset, "UIPanelButtonTemplate")
     resetButton:SetSize(200, 24)

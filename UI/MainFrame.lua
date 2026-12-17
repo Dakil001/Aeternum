@@ -10,7 +10,8 @@ local MIN_FRAME_HEIGHT = 420
 local MAX_FRAME_WIDTH = 1396
 local MAX_FRAME_HEIGHT = 1000
 -- Hauptmenü: senkrechte Leiste links
-local SIDEBAR_W = 164
+local SIDEBAR_W = 164 -- mit Symbolen
+local SIDEBAR_W_NO_ICONS = 128
 local TAB_ICON_SIZE = 20
 
 -- Symbole der Hauptmenüpunkte (Test); ein Modul kann mit mod.icon ein eigenes setzen
@@ -32,6 +33,8 @@ local TAB_BTN_GAP = 2
 local MAX_TRANSPARENCY = 0.5
 
 local mainFrame
+local tabStripTex
+local contentFrame
 local backdropRegistry = {}
 local tabButtons = {}
 local moduleFrames = {}
@@ -39,6 +42,42 @@ local modulesById = {}
 local activeTabId
 local statsText
 local headerStatsByTab = {}
+
+function ns.UI:GetMenuIcons()
+    return not (type(AeternumDB) == "table" and AeternumDB.menuIcons == false)
+end
+
+local function SidebarW()
+    return ns.UI:GetMenuIcons() and SIDEBAR_W or SIDEBAR_W_NO_ICONS
+end
+
+-- Menüleiste an die Einstellung "Symbole im Hauptmenü" anpassen (Breite, Symbole, Inhaltsbereich)
+function ns.UI:ApplyMenuLayout()
+    if not mainFrame then
+        return
+    end
+    local w = SidebarW()
+    local icons = self:GetMenuIcons()
+    if tabStripTex then
+        tabStripTex:SetWidth(w)
+    end
+    if contentFrame then
+        contentFrame:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 12 + w + 10, -52)
+    end
+    for _, btn in ipairs(tabButtons) do
+        btn:SetWidth(w - 12)
+        if btn.icon then
+            btn.icon:SetShown(icons)
+        end
+        btn.label:ClearAllPoints()
+        if icons and btn.icon then
+            btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 8, 0)
+        else
+            btn.label:SetPoint("LEFT", btn, "LEFT", 14, 0)
+        end
+        btn.label:SetPoint("RIGHT", btn, "RIGHT", -6, 0)
+    end
+end
 
 function ns.UI:GetTransparency()
     local t = type(AeternumDB) == "table" and tonumber(AeternumDB.transparency) or 0
@@ -386,8 +425,14 @@ local function SavePosition()
     end
 end
 
+-- Ohne Menüsymbole ist die Leiste schmaler und das ganze Fenster entsprechend schmaler
+local function WidthOffset()
+    return SidebarW() - SIDEBAR_W
+end
+
 local function ClampSize(width, height)
-    width = math.max(MIN_FRAME_WIDTH, math.min(MAX_FRAME_WIDTH, tonumber(width) or FRAME_WIDTH))
+    local off = WidthOffset()
+    width = math.max(MIN_FRAME_WIDTH + off, math.min(MAX_FRAME_WIDTH + off, tonumber(width) or (FRAME_WIDTH + off)))
     height = math.max(MIN_FRAME_HEIGHT, math.min(MAX_FRAME_HEIGHT, tonumber(height) or FRAME_HEIGHT))
     return math.floor(width + 0.5), math.floor(height + 0.5)
 end
@@ -408,8 +453,43 @@ local function ApplySavedSize()
     if type(saved) == "table" then
         mainFrame:SetSize(ClampSize(saved.w, saved.h))
     else
-        mainFrame:SetSize(FRAME_WIDTH, FRAME_HEIGHT)
+        mainFrame:SetSize(FRAME_WIDTH + WidthOffset(), FRAME_HEIGHT)
     end
+end
+
+local function ApplyResizeBounds()
+    local off = WidthOffset()
+    if type(mainFrame.SetResizeBounds) == "function" then
+        mainFrame:SetResizeBounds(MIN_FRAME_WIDTH + off, MIN_FRAME_HEIGHT, MAX_FRAME_WIDTH + off, MAX_FRAME_HEIGHT)
+    else
+        if type(mainFrame.SetMinResize) == "function" then
+            mainFrame:SetMinResize(MIN_FRAME_WIDTH + off, MIN_FRAME_HEIGHT)
+        end
+        if type(mainFrame.SetMaxResize) == "function" then
+            mainFrame:SetMaxResize(MAX_FRAME_WIDTH + off, MAX_FRAME_HEIGHT)
+        end
+    end
+end
+
+function ns.UI:SetMenuIcons(enabled)
+    if type(AeternumDB) ~= "table" then
+        AeternumDB = {}
+    end
+    local oldW = SidebarW()
+    if enabled then
+        AeternumDB.menuIcons = nil
+    else
+        AeternumDB.menuIcons = false
+    end
+    if mainFrame then
+        local delta = SidebarW() - oldW
+        ApplyResizeBounds()
+        if delta ~= 0 then
+            mainFrame:SetWidth(mainFrame:GetWidth() + delta)
+            SaveSize()
+        end
+    end
+    self:ApplyMenuLayout()
 end
 
 local function ApplySavedPosition()
@@ -457,7 +537,7 @@ end
 local function CreateTabButton(parent, mod)
     local btn = CreateFrame("Button", nil, parent)
     btn:SetHeight(TAB_BTN_HEIGHT)
-    btn:SetWidth(SIDEBAR_W - 12)
+    btn:SetWidth(SidebarW() - 12)
 
     btn.bg = btn:CreateTexture(nil, "BACKGROUND")
     btn.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
@@ -572,16 +652,7 @@ function ns.UI:InitMainFrame()
     mainFrame:SetFrameStrata("DIALOG")
     mainFrame:SetMovable(true)
     mainFrame:SetResizable(true)
-    if type(mainFrame.SetResizeBounds) == "function" then
-        mainFrame:SetResizeBounds(MIN_FRAME_WIDTH, MIN_FRAME_HEIGHT, MAX_FRAME_WIDTH, MAX_FRAME_HEIGHT)
-    else
-        if type(mainFrame.SetMinResize) == "function" then
-            mainFrame:SetMinResize(MIN_FRAME_WIDTH, MIN_FRAME_HEIGHT)
-        end
-        if type(mainFrame.SetMaxResize) == "function" then
-            mainFrame:SetMaxResize(MAX_FRAME_WIDTH, MAX_FRAME_HEIGHT)
-        end
-    end
+    ApplyResizeBounds()
     mainFrame:SetClampedToScreen(true)
     mainFrame:EnableMouse(true)
     mainFrame:Hide()
@@ -703,7 +774,8 @@ function ns.UI:InitMainFrame()
     tabStrip:SetTexture("Interface\\Buttons\\WHITE8x8")
     tabStrip:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 12, -44)
     tabStrip:SetPoint("BOTTOMLEFT", mainFrame, "BOTTOMLEFT", 12, SIDEBAR_BOTTOM)
-    tabStrip:SetWidth(SIDEBAR_W)
+    tabStrip:SetWidth(SidebarW())
+    tabStripTex = tabStrip
     tabStrip:SetVertexColor(0.11, 0.13, 0.13, ns.UI:GetOpacity())
     ns.UI.tabStripBg = tabStrip
 
@@ -715,8 +787,9 @@ function ns.UI:InitMainFrame()
     stripLine:SetPoint("BOTTOMLEFT", tabStrip, "BOTTOMRIGHT", 0, 0)
 
     local contentContainer = CreateFrame("Frame", nil, mainFrame)
-    contentContainer:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 12 + SIDEBAR_W + 10, -52)
+    contentContainer:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 12 + SidebarW() + 10, -52)
     contentContainer:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", -16, 38)
+    contentFrame = contentContainer
 
     local gearBtn = nil
     local bottomBtns = {} -- Einträge mit bottom = true stehen unten, direkt über den Einstellungen
@@ -760,6 +833,7 @@ function ns.UI:InitMainFrame()
     if gearBtn then
         table.insert(tabButtons, gearBtn)
     end
+    ns.UI:ApplyMenuLayout()
 
     CreateDivider(mainFrame, "BOTTOMLEFT", 16, 34, "BOTTOMRIGHT", -16, 34)
 
