@@ -1099,28 +1099,6 @@ end
 ------------------------------------------------------------------------
 -- Auswertung für die Anzeige
 ------------------------------------------------------------------------
-local blizzTotals, blizzTotalsSource
-
-local function GetBlizzTotals()
-    if blizzTotals and blizzTotalsSource == ns.BlizzData then
-        return blizzTotals
-    end
-    blizzTotals = {}
-    blizzTotalsSource = ns.BlizzData
-    local data = ns.BlizzData
-    if type(data) == "table" and type(data.raids) == "table" then
-        for _, raid in ipairs(data.raids) do
-            for _, boss in ipairs(type(raid) == "table" and raid.bosses or {}) do
-                for _, player in ipairs(type(boss) == "table" and boss.players or {}) do
-                    if type(player) == "table" and type(player.name) == "string" then
-                        blizzTotals[player.name] = (blizzTotals[player.name] or 0) + (tonumber(player.kills) or 0)
-                    end
-                end
-            end
-        end
-    end
-    return blizzTotals
-end
 
 -- Jeder Charakter zählt für sich (Twinks werden nicht dem Main zugerechnet).
 local function BuildCharMap()
@@ -1163,13 +1141,11 @@ local function Aggregate(sub, mode, year, month)
     end
 
     if store then
-        local addonKills = {}
         for name, months in pairs(store.chars) do
             local item = map[name]
             if item then
                 for mk, rec in pairs(months) do
                     if type(rec) == "table" and PeriodMatches(mk, mode, year, month) then
-                        addonKills[name] = (addonKills[name] or 0) + (rec.k or 0)
                         if sub == "chest" then
                             local count = rec.t or 0
                             if count > 0 then
@@ -1193,18 +1169,6 @@ local function Aggregate(sub, mode, year, month)
                             end
                         end
                     end
-                end
-            end
-        end
-
-        if mode == "total" and sub == "raid" then
-            -- Blizzard-Daten haben kein verlässliches Kill-Datum je Kill und ergänzen daher rein lokal im Raidscore ("Gesamt").
-            for name, count in pairs(GetBlizzTotals()) do
-                local item = map[name]
-                local extra = count - (addonKills[name] or 0)
-                if item and extra > 0 then
-                    local e = Entry(item)
-                    e.value = e.value + extra
                 end
             end
         end
@@ -1545,7 +1509,7 @@ local function RefreshList()
     end
     descText:SetText(SUB_DESCRIPTIONS[state.sub] or "")
     if state.sub == "raid" then
-        noteText:SetText("In der Gesamtwertung ergänzt der höhere Wert aus Addon- und Blizzard-Daten.")
+        noteText:SetText("Gezählte Raid-Bosskills je Charakter (live über das Addon erfasst).")
     elseif state.sub == "chest" then
         noteText:SetText("Geplünderte Schatztruhen je Charakter, gezählt wie in AchievementsClassic.")
     else

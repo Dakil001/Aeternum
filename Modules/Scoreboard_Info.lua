@@ -38,7 +38,6 @@ local function BuildBlocks(sub)
         Text(string.format("Mindestens %s des Schlachtzugs sind Gildenmitglieder (mindestens %d). Geprüft wird bei jedem Boss-Kill.", Pct(R.raidShare), R.minGuildForShare))
         Head("Herkunft der Daten")
         Text("Die Addons zeichnen jeden Boss-Kill auf, sobald er passiert, und zwar für alle Gildenmitglieder, die dabei waren (auch ohne Addon). Die Addons gleichen die Zähler über den Gildenkanal ab, dabei gilt je Zähler der höhere Wert.")
-        Text("Die Blizzard-Daten sind eine lokale Ergänzung für die Gesamtwertung: Je Charakter zählt dort der höhere Wert aus Addon- und Blizzard-Daten, da die Blizzard-Daten keine verlässliche Monatszuordnung haben.")
         Head("Wertung")
         Text("Jeder Charakter wird für sich gewertet, Twinks werden nicht dem Main zugerechnet. Dieselben Kills zählen zusätzlich im Gildenscore (Raid-Boss).")
         return blocks
