@@ -682,7 +682,7 @@ local function BuildEntries()
     for id, entry in pairs(section) do
         if type(id) == "number" and type(entry) == "table" then
             local name = entry.nameDE or tostring(id)
-            local item = { id = id, name = name, kind = entry.kind or "spell", formula = entry.formula, npc = entry.npc, zone = entry.zone, lower = ns:LowerUTF8(name) }
+            local item = { id = id, name = name, kind = entry.kind or "spell", formula = entry.formula, cooldown = entry.cooldown, npc = entry.npc, zone = entry.zone, lower = ns:LowerUTF8(name) }
             all[#all + 1] = item
             local matches = (q == "") or item.lower:find(q, 1, true) ~= nil
             if matches and crafterFilter and not RB:IsKnown(crafterFilter, id) then
@@ -700,6 +700,28 @@ local function BuildEntries()
         return a.id < b.id
     end)
     return all, filtered
+end
+
+-- Abklingzeit (Minuten) als Text, z. B. 2820 -> "1 Tag 23 Std."
+local function CooldownText(minutes)
+    minutes = tonumber(minutes)
+    if not minutes or minutes <= 0 then
+        return nil
+    end
+    if minutes < 60 then
+        return string.format("%d Min.", minutes)
+    end
+    local hours = math.floor(minutes / 60)
+    local days = math.floor(hours / 24)
+    local rest = hours - days * 24
+    if days == 0 then
+        return string.format("%d Std.", hours)
+    end
+    local dayText = days == 1 and "1 Tag" or string.format("%d Tage", days)
+    if rest == 0 then
+        return dayText
+    end
+    return string.format("%s %d Std.", dayText, rest)
 end
 
 local function ShowRowTooltip(row)
@@ -733,6 +755,10 @@ local function ShowRowTooltip(row)
                 GameTooltip:AddLine(name, r, g, b)
             end
         end
+    end
+    if row.entryCooldown then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Abklingzeit: " .. row.entryCooldown, 1, 0.82, 0)
     end
     GameTooltip:AddLine(" ")
     if manageMode then
@@ -929,8 +955,13 @@ RefreshList = function()
         local row = GetRow(index)
         local known = RB:IsKnownByMe(item.id)
         row.entryId, row.entryKind, row.entryName = item.id, item.kind, item.name
+        row.entryCooldown = CooldownText(item.cooldown)
         row.icon:SetTexture(IconFor(item.id, item.kind))
-        row.name:SetText(item.name)
+        if row.entryCooldown then
+            row.name:SetText(item.name .. " |cff9aa28e(" .. row.entryCooldown .. ")|r")
+        else
+            row.name:SetText(item.name)
+        end
         local qr, qg, qb = QualityColor(QualityOf(item))
         if qr then
             row.name:SetTextColor(qr, qg, qb)

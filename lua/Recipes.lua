@@ -8,6 +8,7 @@ local _, ns = ...
 -- Namen: nameDE = deutscher Name laut Forever-Datenbank. Nichts wird geraten.
 -- formula = Item-ID der Formel, die die Verzauberung lehrt (nur wo auf Wowhead Forever geprüft).
 --   Sie dient nur zur Anzeige der Qualität des Rezepts; ohne formula wird keine Qualität angezeigt.
+-- cooldown = Abklingzeit des Rezepts in Minuten (laut Wowhead Forever), nur bei Rezepten mit Abklingzeit.
 
 ns.Recipes = ns.Recipes or {}
 
@@ -96,14 +97,57 @@ ns.Recipes.leatherworking = {
     [15564] = { nameDE = "Unverwüstliches Rüstungsset", kind = "item" },
     [252487] = { nameDE = "Mystisches unverwüstliches Rüstungsset", kind = "item" },
     [252488] = { nameDE = "Kraftvolles unverwüstliches Rüstungsset", kind = "item" },
+    -- Salzstreuer: Wowhead nennt keinen Herstellungsberuf, die Benutzung erfordert Lederverarbeitung (250)
+    [15846] = { nameDE = "Salzstreuer", kind = "item", cooldown = 4260 },
 }
 
 -- Alchemie
 ns.Recipes.alchemy = {
+    -- Fläschchen
+    [13510] = { nameDE = "Fläschchen der Titanen", kind = "item" },
+    [13511] = { nameDE = "Fläschchen mit destillierter Weisheit", kind = "item" },
+    [13512] = { nameDE = "Fläschchen mit oberster Macht", kind = "item" },
+    [274274] = { nameDE = "Fläschchen der natürlichen Aggression", kind = "item" },
+    [274275] = { nameDE = "Fläschchen der natürlichen Präzision", kind = "item" },
+    -- Elixiere
+    [9264] = { nameDE = "Elixier der Schattenmacht", kind = "item" },
+    [13447] = { nameDE = "Elixier der Weisen", kind = "item" },
+    [13452] = { nameDE = "Elixier des Mungos", kind = "item" },
+    [13454] = { nameDE = "Großes Arkanelixier", kind = "item" },
+    [250328] = { nameDE = "Elixier der Gerissenheit", kind = "item" },
+    [250329] = { nameDE = "Elixier der Phalanx", kind = "item" },
+    [250333] = { nameDE = "Großes Klerikerelixier", kind = "item" },
+    [250337] = { nameDE = "Elixier der Eule", kind = "item" },
+    [250341] = { nameDE = "Großes Magierblutelixier", kind = "item" },
+    [250343] = { nameDE = "Elixier der Naturmacht", kind = "item" },
+    [250351] = { nameDE = "Elixier des Grizzlybären", kind = "item" },
+    -- Tränke
+    [13442] = { nameDE = "Mächtiger Wuttrank", kind = "item" },
+    [13444] = { nameDE = "Erheblicher Manatrank", kind = "item" },
+    [13446] = { nameDE = "Erheblicher Heiltrank", kind = "item" },
+    [18253] = { nameDE = "Erheblicher Verjüngungstrank", kind = "item" },
+    [250937] = { nameDE = "Erheblicher Trank des Zauberschlags", kind = "item" },
+    [250943] = { nameDE = "Erheblicher Trank der Raserei", kind = "item" },
+    [250949] = { nameDE = "Erheblicher Trank des Heilers", kind = "item" },
+    -- Transmutationen (mit Abklingzeit)
+    [11479] = { nameDE = "Transmutieren: Eisen in Gold", kind = "spell", cooldown = 60 },
+    [11480] = { nameDE = "Transmutieren: Mithril in Echtsilber", kind = "spell", cooldown = 60 },
+    [17187] = { nameDE = "Transmutieren: Arkanit", kind = "spell", cooldown = 2820 },
+    [25146] = { nameDE = "Elementarfeuer transmutieren", kind = "spell", cooldown = 10 },
+    [17559] = { nameDE = "Transmutieren: Luft zu Feuer", kind = "spell", cooldown = 1380 },
+    [17560] = { nameDE = "Transmutieren: Feuer zu Erde", kind = "spell", cooldown = 1380 },
+    [17561] = { nameDE = "Transmutieren: Erde zu Wasser", kind = "spell", cooldown = 1380 },
+    [17562] = { nameDE = "Transmutieren: Wasser zu Luft", kind = "spell", cooldown = 1380 },
+    [17563] = { nameDE = "Transmutieren: Untod zu Wasser", kind = "spell", cooldown = 1380 },
+    [17564] = { nameDE = "Transmutieren: Wasser zu Untod", kind = "spell", cooldown = 1380 },
+    [17565] = { nameDE = "Transmutieren: Leben zu Erde", kind = "spell", cooldown = 1380 },
+    [17566] = { nameDE = "Transmutieren: Erde zu Leben", kind = "spell", cooldown = 1380 },
+    [1317279] = { nameDE = "Transmutieren: Legionit", kind = "spell", cooldown = 2820 },
 }
 
 -- Schneiderei
 ns.Recipes.tailoring = {
+    [18560] = { nameDE = "Mondstoff", kind = "spell", cooldown = 5700 },
 }
 
 -- Ingenieurskunst
