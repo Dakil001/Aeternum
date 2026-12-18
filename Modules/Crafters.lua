@@ -82,8 +82,6 @@ local ADDON_ICON_SIZE = 16
 local SKILL_W = 50
 local BOOK_W = 68
 local ACTION_SIZE = 18
-local TAB_W = 262
-local TAB_HEADER_H = 24
 local RECIPEBOOK_PROFS = {
     enchanting = true,
     blacksmithing = true,
@@ -131,10 +129,6 @@ local bookHeaderText
 local twinkHeaderText
 local actionsHeaderText
 
-local tabPanel
-local tabButtons = {}
-local tabOrder = {}
-
 local selectedProfession = nil
 local searchQuery = ""
 local recipeFilter = nil
@@ -165,25 +159,27 @@ local function WhisperPlayer(player)
     end
 end
 
+-- Linksklick: Rezeptbuch mit den Rezepten des Handwerkers. Bei "Alle Berufe" alle Berufe des Chars.
+-- Anflüstern läuft nur über die Sprechblase.
 local function OpenRecipes(player)
-    if not player then
+    if not player or not ns.RecipeBook or type(ns.RecipeBook.ShowCrafter) ~= "function" then
         return
     end
-    local profKey
+    local category
     if selectedProfession ~= nil then
-        profKey = (player.entry and player.entry.profKey) or selectedProfession
+        local profKey = (player.entry and player.entry.profKey) or selectedProfession
+        if RECIPEBOOK_PROFS[profKey] then
+            category = profKey
+        end
     elseif (player.recipeCount or 0) > 0 then
-        profKey = player.recipeCategory
+        category = "all"
     end
-    if profKey and RECIPEBOOK_PROFS[profKey]
-        and ns.RecipeBook and type(ns.RecipeBook.ShowCrafter) == "function" then
+    if category then
         if GameTooltip then
             GameTooltip:Hide()
         end
-        ns.RecipeBook:ShowCrafter(player.name, profKey)
-        return
+        ns.RecipeBook:ShowCrafter(player.name, category)
     end
-    WhisperPlayer(player)
 end
 
 -- Fenster mit dem Namen zum Kopieren (Strg+C), z. B. für den Postversand.
@@ -566,7 +562,9 @@ local function GetOrCreateRow(index)
         end
         local canOpenBook = (selectedProfession ~= nil and entry and RECIPEBOOK_PROFS[entry.profKey])
             or (selectedProfession == nil and (player.recipeCount or 0) > 0 and player.recipeCategory and RECIPEBOOK_PROFS[player.recipeCategory])
-        GameTooltip:AddLine(canOpenBook and "Linksklick: Rezepte im Rezeptbuch anzeigen" or "Linksklick zum Anflüstern", 0.72, 0.77, 0.63)
+        if canOpenBook then
+            GameTooltip:AddLine(selectedProfession == nil and "Linksklick: alle Rezepte im Rezeptbuch anzeigen" or "Linksklick: Rezepte im Rezeptbuch anzeigen", 0.72, 0.77, 0.63)
+        end
         GameTooltip:Show()
     end)
 
@@ -966,216 +964,6 @@ local function UpdateHeaders(layout)
     actionsHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.actionsX - 8, 0)
 end
 
--- Beruf-Tabs links: Name, Anzahl online/gesamt und Balken (gesamt hell, online grün)
-local function LayoutTabs()
-    if not tabPanel then
-        return
-    end
-    local n = #tabOrder
-    if n == 0 then
-        return
-    end
-    local h = tabPanel:GetHeight() or 0
-    local avail = h - TAB_HEADER_H - 10
-    local tabH = math.floor(math.max(30, math.min(44, avail / n)))
-    for i, key in ipairs(tabOrder) do
-        local btn = tabButtons[key]
-        btn:SetHeight(tabH - 6)
-        btn:ClearAllPoints()
-        btn:SetPoint("TOPLEFT", tabPanel, "TOPLEFT", 6, -(TAB_HEADER_H + 4 + (i - 1) * tabH))
-        btn:SetPoint("TOPRIGHT", tabPanel, "TOPRIGHT", -6, -(TAB_HEADER_H + 4 + (i - 1) * tabH))
-    end
-end
-
-local function CreateProfessionTab(key)
-    local meta = GetProfessionMeta(key)
-    local btn = CreateFrame("Button", nil, tabPanel)
-    btn.profKey = key
-    btn:RegisterForClicks("LeftButtonUp")
-
-    btn.bg = btn:CreateTexture(nil, "BACKGROUND")
-    btn.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.bg:SetAllPoints(btn)
-
-    btn.edges = {}
-    for i = 1, 4 do
-        local e = btn:CreateTexture(nil, "BORDER")
-        e:SetTexture("Interface\\Buttons\\WHITE8x8")
-        btn.edges[i] = e
-    end
-    do
-        local px = ns:PixelSize(btn.edges[1])
-        ns:PixelSize(btn.edges[2]); ns:PixelSize(btn.edges[3]); ns:PixelSize(btn.edges[4])
-        local e = btn.edges
-        e[1]:SetHeight(px); e[1]:SetPoint("TOPLEFT"); e[1]:SetPoint("TOPRIGHT")
-        e[2]:SetHeight(px); e[2]:SetPoint("BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT")
-        e[3]:SetWidth(px); e[3]:SetPoint("TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT")
-        e[4]:SetWidth(px); e[4]:SetPoint("TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT")
-    end
-
-    btn.mark = btn:CreateTexture(nil, "ARTWORK")
-    btn.mark:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.mark:SetWidth(4)
-    btn.mark:SetPoint("TOPLEFT", btn, "TOPLEFT", 0, 0)
-    btn.mark:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
-
-    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
-    hl:SetTexture("Interface\\Buttons\\WHITE8x8")
-    hl:SetVertexColor(1, 1, 1, 0.08)
-    hl:SetAllPoints(btn)
-
-    btn.icon = btn:CreateTexture(nil, "ARTWORK")
-    btn.icon:SetSize(14, 14)
-    btn.icon:SetPoint("TOPLEFT", btn, "TOPLEFT", 9, -3)
-    btn.icon:SetTexture(meta.icon)
-    btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-
-    btn.count = btn:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    btn.count:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -8, -5)
-    btn.count:SetJustifyH("RIGHT")
-
-    btn.label = btn:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 5, 0)
-    btn.label:SetPoint("RIGHT", btn.count, "LEFT", -4, 0)
-    btn.label:SetJustifyH("LEFT")
-    btn.label:SetWordWrap(false)
-    btn.label:SetText(meta.label)
-
-    btn.barBg = btn:CreateTexture(nil, "ARTWORK")
-    btn.barBg:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.barBg:SetVertexColor(0.06, 0.08, 0.07, 1)
-    btn.barBg:SetHeight(6)
-    btn.barBg:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 9, 5)
-    btn.barBg:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -8, 5)
-
-    btn.barTotal = btn:CreateTexture(nil, "OVERLAY", nil, 1)
-    btn.barTotal:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.barTotal:SetVertexColor(0.55, 0.60, 0.50, 0.95)
-    btn.barTotal:SetHeight(6)
-    btn.barTotal:SetPoint("BOTTOMLEFT", btn.barBg, "BOTTOMLEFT", 0, 0)
-
-    btn.barOnline = btn:CreateTexture(nil, "OVERLAY", nil, 2)
-    btn.barOnline:SetTexture("Interface\\Buttons\\WHITE8x8")
-    btn.barOnline:SetVertexColor(0.30, 0.82, 0.36, 1)
-    btn.barOnline:SetHeight(6)
-    btn.barOnline:SetPoint("BOTTOMLEFT", btn.barBg, "BOTTOMLEFT", 0, 0)
-
-    btn:SetScript("OnEnter", function(self)
-        if not GameTooltip then
-            return
-        end
-        local st = self.stat or { total = 0, online = 0 }
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:ClearLines()
-        GameTooltip:AddLine(GetProfessionMeta(self.profKey).label, 0.72, 0.77, 0.63)
-        GameTooltip:AddLine(string.format("%d Chars mit diesem Beruf", st.total), 1, 1, 1)
-        GameTooltip:AddLine(string.format("%d davon online", st.online), 0.30, 0.82, 0.36)
-        GameTooltip:Show()
-    end)
-    btn:SetScript("OnLeave", function()
-        if GameTooltip then
-            GameTooltip:Hide()
-        end
-    end)
-    btn:SetScript("OnClick", function(self)
-        if selectedProfession ~= self.profKey then
-            selectedProfession = self.profKey
-        else
-            selectedProfession = nil
-        end
-        recipeFilter = nil
-        ns:SetFilterString("crafters", "profession", selectedProfession or "all")
-        if profDropdown and type(profDropdown.SetValue) == "function" then
-            profDropdown:SetValue(selectedProfession)
-        end
-        SanitizeSortKey()
-        lastRenderKey = nil
-        if ns.CraftersRefresh then
-            ns.CraftersRefresh(true)
-        end
-    end)
-    return btn
-end
-
-local function RefreshTabs(stats)
-    if not tabPanel then
-        return
-    end
-    local options = GetProfessionOptions()
-    tabOrder = {}
-    local maxTotal = 1
-    for _, opt in ipairs(options) do
-        tabOrder[#tabOrder + 1] = opt.key
-        local st = stats[opt.key]
-        if st and st.total > maxTotal then
-            maxTotal = st.total
-        end
-    end
-    for _, opt in ipairs(options) do
-        if not tabButtons[opt.key] then
-            tabButtons[opt.key] = CreateProfessionTab(opt.key)
-        end
-    end
-
-    local barW = math.max(10, TAB_W - 6 - 6 - 9 - 8)
-    for _, opt in ipairs(options) do
-        local btn = tabButtons[opt.key]
-        local st = stats[opt.key] or { total = 0, online = 0 }
-        btn.stat = st
-        local active = (opt.key == selectedProfession)
-        local c = PROF_COLORS[opt.key] or { 0.66, 0.70, 0.58 }
-        local er, eg, eb = 0.29, 0.33, 0.31
-        if active then
-            er, eg, eb = 0.66, 0.70, 0.58
-        end
-        for _, e in ipairs(btn.edges) do
-            e:SetVertexColor(er, eg, eb, 1)
-        end
-        if active then
-            btn.bg:SetVertexColor(0.30, 0.34, 0.31, 1)
-            btn.mark:SetVertexColor(c[1], c[2], c[3], 1)
-            btn.label:SetTextColor(0.97, 0.98, 0.93)
-        else
-            btn.bg:SetVertexColor(0.15, 0.18, 0.17, 1)
-            btn.mark:SetVertexColor(c[1], c[2], c[3], 0.55)
-            if st.total > 0 then
-                btn.label:SetTextColor(0.84, 0.87, 0.80)
-            else
-                btn.label:SetTextColor(0.45, 0.48, 0.43)
-            end
-        end
-        btn.icon:SetAlpha(st.total > 0 and 1 or 0.45)
-        btn.count:SetText(string.format("|cff4dd95c%d|r|cffa6ad94 / %d|r", st.online, st.total))
-
-        if st.total > 0 then
-            btn.barTotal:SetWidth(math.max(2, math.floor(barW * st.total / maxTotal)))
-            btn.barTotal:Show()
-        else
-            btn.barTotal:Hide()
-        end
-        if st.online > 0 then
-            btn.barOnline:SetWidth(math.max(2, math.floor(barW * st.online / maxTotal)))
-            btn.barOnline:Show()
-        else
-            btn.barOnline:Hide()
-        end
-        btn:Show()
-    end
-    for key, btn in pairs(tabButtons) do
-        local found = false
-        for _, k in ipairs(tabOrder) do
-            if k == key then
-                found = true
-                break
-            end
-        end
-        if not found then
-            btn:Hide()
-        end
-    end
-    LayoutTabs()
-end
-
 local function HasActiveCrafterFilters()
     return (searchQuery or "") ~= ""
         or onlineOnly
@@ -1219,7 +1007,6 @@ local function RefreshList(resetScroll)
     end
     lastRenderKey = renderKey
 
-    RefreshTabs(stats)
     UpdateHeaders(layout)
     if recipeChip then
         if recipeFilter then
@@ -1390,44 +1177,296 @@ function ns.CraftersShowRecipe(id, category, name)
     RefreshList(true)
 end
 
+-- Alle Berufe zusammen: Chars gesamt und davon online
+local function ComputeAllStats()
+    local craftersData = GetCraftersData()
+    local onlineMembers = ns:GetOnlineGuildMembers()
+    local twinkMap = BuildOnlineTwinkMap()
+    local seen = {}
+    local total, online = 0, 0
+    if type(craftersData) == "table" then
+        for _, entries in pairs(craftersData) do
+            if type(entries) == "table" then
+                for _, e in ipairs(entries) do
+                    if type(e) == "table" and type(e.name) == "string" and e.name ~= "" and not seen[e.name] then
+                        seen[e.name] = true
+                        total = total + 1
+                        if onlineMembers[e.name] == true or twinkMap[e.name] ~= nil then
+                            online = online + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return { total = total, online = online }
+end
+
+-- Berufe-Auswahl: Aufklappmenü mit den Beruf-Karten im Kleinformat (Symbol, Name, online / gesamt, Balken)
+local function CreateProfessionDropdown(parent, width, initial, onChange)
+    local WHITE = "Interface\\Buttons\\WHITE8x8"
+    local value = initial
+    local dd = CreateFrame("Button", nil, parent)
+    dd:SetSize(width, 24)
+    dd:RegisterForClicks("LeftButtonUp")
+
+    local bg = dd:CreateTexture(nil, "BACKGROUND")
+    bg:SetTexture(WHITE)
+    bg:SetVertexColor(0.09, 0.11, 0.10, 1)
+    bg:SetAllPoints(dd)
+    local edges = {}
+    for i = 1, 4 do
+        edges[i] = dd:CreateTexture(nil, "BORDER")
+        edges[i]:SetTexture(WHITE)
+        edges[i]:SetVertexColor(0.29, 0.33, 0.31, 1)
+        ns:PixelSize(edges[i])
+    end
+    local px = ns:PixelSize(edges[1])
+    edges[1]:SetHeight(px); edges[1]:SetPoint("TOPLEFT"); edges[1]:SetPoint("TOPRIGHT")
+    edges[2]:SetHeight(px); edges[2]:SetPoint("BOTTOMLEFT"); edges[2]:SetPoint("BOTTOMRIGHT")
+    edges[3]:SetWidth(px); edges[3]:SetPoint("TOPLEFT"); edges[3]:SetPoint("BOTTOMLEFT")
+    edges[4]:SetWidth(px); edges[4]:SetPoint("TOPRIGHT"); edges[4]:SetPoint("BOTTOMRIGHT")
+    local hl = dd:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE)
+    hl:SetVertexColor(1, 1, 1, 0.08)
+    hl:SetAllPoints(dd)
+
+    local ddIcon = dd:CreateTexture(nil, "ARTWORK")
+    ddIcon:SetSize(16, 16)
+    ddIcon:SetPoint("LEFT", dd, "LEFT", 6, 0)
+    ddIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    local label = dd:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetJustifyH("LEFT")
+    label:SetWordWrap(false)
+    local arrow = dd:CreateTexture(nil, "ARTWORK")
+    arrow:SetTexture("Interface\\Buttons\\UI-ScrollBar-ScrollDownButton-Up")
+    arrow:SetSize(18, 18)
+    arrow:SetPoint("RIGHT", dd, "RIGHT", -2, -1)
+
+    local function Refresh()
+        label:ClearAllPoints()
+        if value then
+            local meta = GetProfessionMeta(value)
+            ddIcon:SetTexture(meta.icon)
+            ddIcon:Show()
+            label:SetPoint("LEFT", dd, "LEFT", 26, 0)
+            label:SetText(meta.label)
+        else
+            ddIcon:Hide()
+            label:SetPoint("LEFT", dd, "LEFT", 8, 0)
+            label:SetText("Alle Berufe")
+        end
+        label:SetPoint("RIGHT", dd, "RIGHT", -22, 0)
+        label:SetTextColor(0.87, 0.89, 0.83)
+    end
+    Refresh()
+
+    local POP_W, CARD_H, CARD_GAP = 250, 34, 3
+    local popup, catcher
+    local cards = {}
+    local function Close()
+        if popup then popup:Hide() end
+        if catcher then catcher:Hide() end
+    end
+    local function Select(key)
+        value = key
+        Refresh()
+        Close()
+        if type(onChange) == "function" then
+            onChange(key)
+        end
+    end
+
+    local function CreateCard(index)
+        local card = CreateFrame("Button", nil, popup)
+        card:SetHeight(CARD_H)
+        card:SetPoint("TOPLEFT", popup, "TOPLEFT", 4, -4 - (index - 1) * (CARD_H + CARD_GAP))
+        card:SetPoint("TOPRIGHT", popup, "TOPRIGHT", -4, -4 - (index - 1) * (CARD_H + CARD_GAP))
+        card:RegisterForClicks("LeftButtonUp")
+        card.bg = card:CreateTexture(nil, "BACKGROUND")
+        card.bg:SetTexture(WHITE)
+        card.bg:SetAllPoints(card)
+        card.edges = {}
+        for i = 1, 4 do
+            local e = card:CreateTexture(nil, "BORDER")
+            e:SetTexture(WHITE)
+            ns:PixelSize(e)
+            card.edges[i] = e
+        end
+        local p = ns:PixelSize(card.edges[1])
+        card.edges[1]:SetHeight(p); card.edges[1]:SetPoint("TOPLEFT"); card.edges[1]:SetPoint("TOPRIGHT")
+        card.edges[2]:SetHeight(p); card.edges[2]:SetPoint("BOTTOMLEFT"); card.edges[2]:SetPoint("BOTTOMRIGHT")
+        card.edges[3]:SetWidth(p); card.edges[3]:SetPoint("TOPLEFT"); card.edges[3]:SetPoint("BOTTOMLEFT")
+        card.edges[4]:SetWidth(p); card.edges[4]:SetPoint("TOPRIGHT"); card.edges[4]:SetPoint("BOTTOMRIGHT")
+        card.mark = card:CreateTexture(nil, "ARTWORK")
+        card.mark:SetTexture(WHITE)
+        card.mark:SetWidth(4)
+        card.mark:SetPoint("TOPLEFT", card, "TOPLEFT", 0, 0)
+        card.mark:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 0, 0)
+        local chl = card:CreateTexture(nil, "HIGHLIGHT")
+        chl:SetTexture(WHITE)
+        chl:SetVertexColor(1, 1, 1, 0.08)
+        chl:SetAllPoints(card)
+        card.icon = card:CreateTexture(nil, "ARTWORK")
+        card.icon:SetSize(16, 16)
+        card.icon:SetPoint("TOPLEFT", card, "TOPLEFT", 10, -4)
+        card.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        card.count = card:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        card.count:SetPoint("TOPRIGHT", card, "TOPRIGHT", -8, -7)
+        card.count:SetJustifyH("RIGHT")
+        card.label = card:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        card.label:SetPoint("LEFT", card.icon, "RIGHT", 6, 0)
+        card.label:SetPoint("RIGHT", card.count, "LEFT", -4, 0)
+        card.label:SetJustifyH("LEFT")
+        card.label:SetWordWrap(false)
+        card.barBg = card:CreateTexture(nil, "ARTWORK")
+        card.barBg:SetTexture(WHITE)
+        card.barBg:SetVertexColor(0.06, 0.08, 0.07, 1)
+        card.barBg:SetHeight(4)
+        card.barBg:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 10, 5)
+        card.barBg:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -8, 5)
+        card.barTotal = card:CreateTexture(nil, "OVERLAY", nil, 1)
+        card.barTotal:SetTexture(WHITE)
+        card.barTotal:SetVertexColor(0.55, 0.60, 0.50, 0.95)
+        card.barTotal:SetHeight(4)
+        card.barTotal:SetPoint("BOTTOMLEFT", card.barBg, "BOTTOMLEFT", 0, 0)
+        card.barOnline = card:CreateTexture(nil, "OVERLAY", nil, 2)
+        card.barOnline:SetTexture(WHITE)
+        card.barOnline:SetVertexColor(0.30, 0.82, 0.36, 1)
+        card.barOnline:SetHeight(4)
+        card.barOnline:SetPoint("BOTTOMLEFT", card.barBg, "BOTTOMLEFT", 0, 0)
+        card:SetScript("OnClick", function(self)
+            Select(self.key)
+        end)
+        cards[index] = card
+        return card
+    end
+
+    local function Open()
+        if not catcher then
+            catcher = CreateFrame("Button", nil, UIParent)
+            catcher:SetAllPoints(UIParent)
+            catcher:SetFrameStrata("DIALOG")
+            catcher:SetFrameLevel(50)
+            catcher:SetScript("OnClick", Close)
+            popup = CreateFrame("Frame", nil, UIParent)
+            popup:SetFrameStrata("DIALOG")
+            popup:SetFrameLevel(60)
+            popup:SetClampedToScreen(true)
+            popup:EnableMouse(true)
+            popup:SetWidth(POP_W)
+            local pbg = popup:CreateTexture(nil, "BACKGROUND")
+            pbg:SetTexture(WHITE)
+            pbg:SetVertexColor(0.09, 0.11, 0.10, 1)
+            pbg:SetAllPoints(popup)
+            local pe = {}
+            for i = 1, 4 do
+                pe[i] = popup:CreateTexture(nil, "BORDER")
+                pe[i]:SetTexture(WHITE)
+                pe[i]:SetVertexColor(0.49, 0.54, 0.47, 1)
+                ns:PixelSize(pe[i])
+            end
+            local p2 = ns:PixelSize(pe[1])
+            pe[1]:SetHeight(p2); pe[1]:SetPoint("TOPLEFT"); pe[1]:SetPoint("TOPRIGHT")
+            pe[2]:SetHeight(p2); pe[2]:SetPoint("BOTTOMLEFT"); pe[2]:SetPoint("BOTTOMRIGHT")
+            pe[3]:SetWidth(p2); pe[3]:SetPoint("TOPLEFT"); pe[3]:SetPoint("BOTTOMLEFT")
+            pe[4]:SetWidth(p2); pe[4]:SetPoint("TOPRIGHT"); pe[4]:SetPoint("BOTTOMRIGHT")
+            dd:HookScript("OnHide", Close)
+        end
+
+        local stats = ComputeProfessionStats()
+        local entries = { { key = nil, label = "Alle Berufe", stat = ComputeAllStats() } }
+        local maxTotal = entries[1].stat.total
+        for _, opt in ipairs(GetProfessionOptions()) do
+            entries[#entries + 1] = { key = opt.key, label = opt.label, icon = opt.icon, stat = stats[opt.key] or { total = 0, online = 0 } }
+        end
+        if maxTotal < 1 then
+            maxTotal = 1
+        end
+        local barW = POP_W - 8 - 10 - 8
+
+        for i, e in ipairs(entries) do
+            local card = cards[i] or CreateCard(i)
+            card.key = e.key
+            local active = (e.key == value)
+            local c = (e.key and PROF_COLORS[e.key]) or { 0.66, 0.70, 0.58 }
+            local er, eg, eb = 0.29, 0.33, 0.31
+            if active then
+                er, eg, eb = 0.66, 0.70, 0.58
+            end
+            for _, edge in ipairs(card.edges) do
+                edge:SetVertexColor(er, eg, eb, 1)
+            end
+            if active then
+                card.bg:SetVertexColor(0.30, 0.34, 0.31, 1)
+                card.mark:SetVertexColor(c[1], c[2], c[3], 1)
+                card.label:SetTextColor(0.97, 0.98, 0.93)
+            else
+                card.bg:SetVertexColor(0.15, 0.18, 0.17, 1)
+                card.mark:SetVertexColor(c[1], c[2], c[3], 0.55)
+                card.label:SetTextColor(e.stat.total > 0 and 0.84 or 0.45, e.stat.total > 0 and 0.87 or 0.48, e.stat.total > 0 and 0.80 or 0.43)
+            end
+            if e.icon then
+                card.icon:SetTexture(e.icon)
+                card.icon:Show()
+                card.icon:SetAlpha(e.stat.total > 0 and 1 or 0.45)
+                card.label:ClearAllPoints()
+                card.label:SetPoint("LEFT", card.icon, "RIGHT", 6, 0)
+            else
+                card.icon:Hide()
+                card.label:ClearAllPoints()
+                card.label:SetPoint("LEFT", card, "LEFT", 12, 3)
+            end
+            card.label:SetPoint("RIGHT", card.count, "LEFT", -4, 0)
+            card.label:SetText(e.label)
+            card.count:SetText(string.format("|cff4dd95c%d|r|cffa6ad94 / %d|r", e.stat.online, e.stat.total))
+            if e.stat.total > 0 then
+                card.barTotal:SetWidth(math.max(2, math.floor(barW * e.stat.total / maxTotal)))
+                card.barTotal:Show()
+            else
+                card.barTotal:Hide()
+            end
+            if e.stat.online > 0 then
+                card.barOnline:SetWidth(math.max(2, math.floor(barW * e.stat.online / maxTotal)))
+                card.barOnline:Show()
+            else
+                card.barOnline:Hide()
+            end
+            card:Show()
+        end
+        for i = #entries + 1, #cards do
+            cards[i]:Hide()
+        end
+
+        popup:SetHeight(8 + #entries * (CARD_H + CARD_GAP) - CARD_GAP)
+        popup:ClearAllPoints()
+        popup:SetPoint("TOPLEFT", dd, "BOTTOMLEFT", 0, -1)
+        catcher:Show()
+        popup:Show()
+    end
+
+    dd:SetScript("OnClick", function()
+        if popup and popup:IsShown() then
+            Close()
+        else
+            Open()
+        end
+    end)
+    dd.SetValue = function(_, key)
+        value = key
+        Refresh()
+    end
+    dd.Refresh = Refresh
+    return dd
+end
+
 local function Build(parent)
     rootFrame = parent
     ns.CraftersRefresh = RefreshList
 
-    -- links: Beruf-Tabs über die volle Höhe
-    local tabTemplate = BackdropTemplateMixin and "BackdropTemplate" or nil
-    tabPanel = CreateFrame("Frame", nil, parent, tabTemplate)
-    tabPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
-    tabPanel:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, 0)
-    tabPanel:SetWidth(TAB_W)
-    if type(tabPanel.SetBackdrop) == "function" then
-        tabPanel:SetBackdrop({
-            bgFile = "Interface\\Buttons\\WHITE8x8",
-            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-            tile = true,
-            tileSize = 16,
-            edgeSize = 16,
-            insets = { left = 4, right = 4, top = 4, bottom = 4 },
-        })
-        tabPanel:SetBackdropColor(0.09, 0.11, 0.10, ns.UI:GetOpacity())
-        ns.UI:RegisterBackdrop(tabPanel, 0.09, 0.11, 0.10)
-        tabPanel:SetBackdropBorderColor(0.29, 0.33, 0.31, 0.90)
-    end
-    tabPanel:SetScript("OnSizeChanged", function()
-        LayoutTabs()
-    end)
-
-    local tabTitle = tabPanel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    tabTitle:SetPoint("TOPLEFT", tabPanel, "TOPLEFT", 12, -9)
-    tabTitle:SetText("Berufe")
-    tabTitle:SetTextColor(0.66, 0.70, 0.58)
-    local tabLegend = tabPanel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    tabLegend:SetPoint("TOPRIGHT", tabPanel, "TOPRIGHT", -12, -10)
-    tabLegend:SetText("|cff4dd95conline|r |cffa6ad94/ gesamt|r")
-
-    -- rechts: Filter und Spielerliste
+    -- Filter und Spielerliste über die volle Breite (Berufe stehen im Auswahlmenü)
     local main = CreateFrame("Frame", nil, parent)
-    main:SetPoint("TOPLEFT", parent, "TOPLEFT", TAB_W + 8, 0)
+    main:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
     main:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
     parent = main
 
@@ -1534,7 +1573,7 @@ local function Build(parent)
     end)
     classDropdown:SetPoint("LEFT", maxLabel, "RIGHT", 8, 0)
 
-    profDropdown = ns.UI:CreateDropdown(parent, 150, "Alle Berufe", selectedProfession, GetProfessionOptions, function(key)
+    profDropdown = CreateProfessionDropdown(parent, 160, selectedProfession, function(key)
         selectedProfession = key
         recipeFilter = nil
         ns:SetFilterString("crafters", "profession", key or "all")
