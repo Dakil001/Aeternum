@@ -1345,7 +1345,7 @@ local actRows, grpRows, appRows = {}, {}, {}
 local catButtons = {}
 local roleButtons = {}
 local OpenActMenu -- Rechtsklick-Menü der Aktivitätsliste (in Build gesetzt)
-local startBtn, titleBox, noteBox, hintText, startTime
+local startBtn, titleBox, noteBox, hintText, startTime, showAllCheck, showAllLabel
 local bottomPanel, optFrame
 local BOTTOM_BASE_HEIGHT, TITLE_ROW_HEIGHT = 134, 44
 local needBoxes = {}
@@ -1939,7 +1939,7 @@ local function RefreshActivities()
     if category == "custom" then
         hintText:SetText("Benutzerdefiniert: Titel unten eingeben und die Suche starten.")
     elseif #list == 0 then
-        hintText:SetText("Keine Aktivität in deinem Levelbereich. Rechtsklick hier: \"Alle Levelbereiche anzeigen\".")
+        hintText:SetText("Keine Aktivität in deinem Levelbereich. Aktiviere oben „Alle Level“, um alle anzuzeigen.")
     end
 end
 
@@ -2120,6 +2120,19 @@ local function RefreshControls()
         startBtn:SetAlpha(1)
     end
     local custom = category == "custom"
+    if showAllCheck then
+        showAllCheck:SetChecked(db and db.showAll and true or false)
+        if custom then
+            showAllCheck:Disable()
+            showAllCheck:SetAlpha(0.45)
+        else
+            showAllCheck:Enable()
+            showAllCheck:SetAlpha(1)
+        end
+    end
+    if showAllLabel then
+        showAllLabel:SetAlpha(custom and 0.45 or 1)
+    end
     titleBox:SetShown(custom)
     titleBox.hint:SetShown(custom)
     if optFrame and bottomPanel then
@@ -2496,7 +2509,36 @@ local function Build(parent)
     left:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -52)
     left:SetPoint("BOTTOMLEFT", bottom, "TOPLEFT", 0, 6)
     left:SetWidth(380)
-    actScroll, actChild = MakeScroll(left)
+
+    showAllCheck = CreateFrame("CheckButton", "AeternumGroupFinderShowAllCheck", left, "UICheckButtonTemplate")
+    showAllCheck:SetSize(22, 22)
+    showAllCheck:SetPoint("TOPLEFT", left, "TOPLEFT", 8, -5)
+    showAllCheck:SetHitRectInsets(0, -80, 0, 0)
+    showAllCheck:SetChecked(db and db.showAll and true or false)
+    showAllCheck:SetScript("OnClick", ToggleShowAll)
+    showAllCheck:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Alle Levelbereiche", 1, 0.82, 0)
+        GameTooltip:AddLine("Zeigt auch Instanzen außerhalb deines eigenen Levelbereichs (ausgegraut).", 0.64, 0.67, 0.60, true)
+        GameTooltip:Show()
+    end)
+    showAllCheck:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
+    showAllLabel = left:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    showAllLabel:SetPoint("LEFT", showAllCheck, "RIGHT", 2, 0)
+    showAllLabel:SetText("Alle Level")
+    showAllLabel:SetTextColor(0.87, 0.89, 0.83)
+
+    local actBarLine = left:CreateTexture(nil, "BORDER")
+    actBarLine:SetTexture(WHITE)
+    actBarLine:SetVertexColor(0.29, 0.33, 0.31, 0.75)
+    actBarLine:SetHeight(ns:PixelSize(actBarLine))
+    actBarLine:SetPoint("TOPLEFT", left, "TOPLEFT", 6, -30)
+    actBarLine:SetPoint("TOPRIGHT", left, "TOPRIGHT", -6, -30)
+
+    actScroll, actChild = MakeScroll(left, 34)
     -- Rechtsklick auch auf leerer Fläche der Liste
     for _, f in ipairs({ left, actScroll, actChild }) do
         f:EnableMouse(true)
@@ -2507,7 +2549,7 @@ local function Build(parent)
         end)
     end
     hintText = left:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-    hintText:SetPoint("TOPLEFT", left, "TOPLEFT", 12, -12)
+    hintText:SetPoint("TOPLEFT", left, "TOPLEFT", 12, -40)
     hintText:SetWidth(340)
     hintText:SetJustifyH("LEFT")
 
