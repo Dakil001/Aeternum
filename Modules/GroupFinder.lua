@@ -31,7 +31,8 @@ ns.GroupFinder = GF
 local WHITE = "Interface\\Buttons\\WHITE8x8"
 local MODULE_ID = "groupfinder"
 local MSG = "LFG"
-local STALE_AFTER = 200
+local STALE_AFTER = 600 -- Einträge ohne Lebenszeichen (offline) verfallen nach 10 Minuten
+local OFFLINE_LIMIT = 600 -- länger offline: eigene Suche und Anmeldungen beim nächsten Login beenden
 local HEARTBEAT = 60
 local TITLE_CHARS, NOTE_CHARS = 30, 40
 local ICON_SIZE = 16
@@ -903,7 +904,6 @@ end
 
 -- Anfrage im Gildenchat (nur auf Klick, eigene Gruppe oder Gruppe, bei der man angemeldet ist)
 local CHAT_COOLDOWN = 120 -- Sperre des Chat-Buttons in Sekunden
-local MIN_AUTO_MINUTES = 5 -- kürzester Abstand beim automatischen Posten (nach oben keine Grenze)
 local chatReadyAt = 0
 
 local function ChatRemaining()
@@ -963,9 +963,9 @@ local function GuildText(leader)
         OwnName(), RoleName(roles), PlayerLevel(), leader, ActivityName(g), range)
 end
 
--- Per Klick (mit Sperre) oder automatisch (auto = true, nur für die eigene Suche)
-local function PostToGuild(leader, auto)
-    if type(SendChatMessage) ~= "function" or (not auto and ChatRemaining() > 0) then
+-- Nur per Klick, mit Sperre
+local function PostToGuild(leader)
+    if type(SendChatMessage) ~= "function" or ChatRemaining() > 0 then
         return
     end
     local text = GuildText(leader)
@@ -987,6 +987,14 @@ local function Invite(name)
         C_PartyInfo.InviteUnit(name)
     elseif type(InviteUnit) == "function" then
         InviteUnit(name)
+    end
+end
+
+local function Whisper(name)
+    if type(ChatFrame_SendTell) == "function" then
+        ChatFrame_SendTell(name)
+    elseif type(ChatFrame_OpenChat) == "function" then
+        ChatFrame_OpenChat("/w " .. name .. " ")
     end
 end
 
@@ -1181,7 +1189,7 @@ local function GetMiniSection(i)
     sec.body:SetJustifyH("LEFT")
     sec.body:SetSpacing(2)
     sec.body:SetWidth(280)
-    sec.chat = MakeFlatButton(sec, "Gildenchat", 90, 20)
+    sec.chat = MakeFlatButton(sec, "Gildenpost", 90, 20)
     sec.chat:SetPoint("TOPRIGHT", sec, "TOPRIGHT", 0, 0)
     sec.chat:SetScript("OnClick", function(self)
         if self.arg then
@@ -1191,7 +1199,8 @@ local function GetMiniSection(i)
     end)
     sec.chat:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Anfrage im Gildenchat posten", 1, 0.82, 0)
+        GameTooltip:AddLine("Im Gildenchat posten", 1, 0.82, 0)
+        GameTooltip:AddLine(string.format("Cooldown: %d Sekunden", CHAT_COOLDOWN), 0.64, 0.67, 0.60)
         GameTooltip:Show()
     end)
     sec.chat:SetScript("OnLeave", function()
@@ -1336,36 +1345,10 @@ local actRows, grpRows, appRows = {}, {}, {}
 local catButtons = {}
 local roleButtons = {}
 local OpenActMenu -- Rechtsklick-Menü der Aktivitätsliste (in Build gesetzt)
-local startBtn, titleBox, noteBox, hintText, autoCheck, autoMinutes, startTime
-local autoTexts = {}
+local startBtn, chatBtn, titleBox, noteBox, hintText, startTime
 local bottomPanel, optFrame
-local BOTTOM_BASE_HEIGHT, TITLE_ROW_HEIGHT = 162, 44
+local BOTTOM_BASE_HEIGHT, TITLE_ROW_HEIGHT = 132, 44
 
--- Minuten-Eingabe nur aktiv, wenn "automatisch posten" angehakt ist (und keine Suche läuft)
-local function ApplyAutoState()
-    if not autoCheck or not autoMinutes then
-        return
-    end
-    local searching = db and db.search ~= nil
-    local on = autoCheck:GetChecked() and not searching
-    autoMinutes:EnableMouse(on and true or false)
-    if autoMinutes.SetEnabled then
-        autoMinutes:SetEnabled(on and true or false)
-    end
-    if not on then
-        autoMinutes:ClearFocus()
-    end
-    autoMinutes:SetAlpha(on and 1 or 0.5)
-    if autoTexts.all then
-        local v = on and 1 or 0.42
-        autoTexts.all:SetTextColor(v, v, v)
-        autoTexts.unit:SetTextColor(v, v, v)
-        local c = autoCheck:GetChecked() and 1 or 0.42
-        autoTexts.label:SetTextColor(c, c, c)
-        local h = on and 0.55 or 0.36
-        autoTexts.hint:SetTextColor(h, h, h)
-    end
-end
 local needBoxes = {}
 local refreshPending = false
 
@@ -1615,20 +1598,24 @@ local function GetRow(pool, parent, i)
             Invite(arg)
         end
     end)
-    row.chat = MakeFlatButton(row, "Gildenchat", 90, 20)
-    row.chat:SetPoint("RIGHT", row.btn, "LEFT", -6, 0)
-    row.chat:SetScript("OnClick", function(self)
+    -- Sprechblase: Spieler anflüstern
+    row.whisper = MakeFlatButton(row, "", 26, 20)
+    row.whisper:SetPoint("RIGHT", row.btn, "LEFT", -6, 0)
+    row.whisper.icon = row.whisper:CreateTexture(nil, "ARTWORK")
+    row.whisper.icon:SetTexture("Interface\\ChatFrame\\UI-ChatIcon-Chat-Up")
+    row.whisper.icon:SetSize(16, 16)
+    row.whisper.icon:SetPoint("CENTER", row.whisper, "CENTER", 0, 0)
+    row.whisper:SetScript("OnClick", function(self)
         if self.arg then
-            PostToGuild(self.arg)
-            UpdateChatButtons()
+            Whisper(self.arg)
         end
     end)
-    row.chat:SetScript("OnEnter", function(self)
+    row.whisper:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Anfrage im Gildenchat posten", 1, 0.82, 0)
+        GameTooltip:AddLine("Anflüstern", 1, 0.82, 0)
         GameTooltip:Show()
     end)
-    row.chat:SetScript("OnLeave", function()
+    row.whisper:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
     row.bg = row:CreateTexture(nil, "BACKGROUND")
@@ -1686,14 +1673,6 @@ local function HideMenu()
     if menuFrame then
         menuFrame:Hide()
         menuCatcher:Hide()
-    end
-end
-
-local function Whisper(name)
-    if type(ChatFrame_SendTell) == "function" then
-        ChatFrame_SendTell(name)
-    elseif type(ChatFrame_OpenChat) == "function" then
-        ChatFrame_OpenChat("/w " .. name .. " ")
     end
 end
 
@@ -1800,23 +1779,16 @@ local function SetGroupRow(row, y, g)
     EnableRowMenu(row, g.leader, true) -- Gruppe: nur Nachricht, keine Einladung
     local me = OwnName()
     local own = g.leader == me
-    local showChat = own or (db and db.applied[g.leader]) and true or false
-    row.chat.arg = g.leader
-    row.chat:SetShown(showChat)
-    -- Beenden steht schon groß unten, daher bei der eigenen Gruppe nicht in der Liste
-    row.chat:ClearAllPoints()
-    if own then
-        row.chat:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-    else
-        row.chat:SetPoint("RIGHT", row.btn, "LEFT", -6, 0)
-    end
+    -- Gruppe: nur Flüstern (kein Einladen); eigene Gruppe: nichts
+    row.whisper.arg = g.leader
+    row.whisper:SetShown(not own)
     row.text:ClearAllPoints()
     if hasNote then
         row.text:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -8)
     else
         row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
     end
-    row.text:SetPoint("RIGHT", showChat and row.chat or row, showChat and "LEFT" or "RIGHT", showChat and -6 or (own and -4 or -92), 0)
+    row.text:SetPoint("RIGHT", own and row or row.whisper, own and "RIGHT" or "LEFT", own and -4 or -6, 0)
     row.note:ClearAllPoints()
     if hasNote then
         row.note:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 7)
@@ -1860,17 +1832,15 @@ local function SetPlayerRow(row, y, p)
     end
     row.text:SetText(line)
     EnableRowMenu(row, p.leader)
-    row.chat.arg = p.leader
-    row.chat:SetShown(own)
-    row.chat:ClearAllPoints()
-    row.chat:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+    row.whisper.arg = p.leader
+    row.whisper:SetShown(not own)
     row.text:ClearAllPoints()
     if hasNote then
         row.text:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -8)
     else
         row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
     end
-    row.text:SetPoint("RIGHT", own and row.chat or row, own and "LEFT" or "RIGHT", own and -6 or -6, 0)
+    row.text:SetPoint("RIGHT", own and row or row.whisper, own and "RIGHT" or "LEFT", own and -4 or -6, 0)
     row.note:ClearAllPoints()
     if hasNote then
         row.note:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 7)
@@ -1880,7 +1850,11 @@ local function SetPlayerRow(row, y, p)
     else
         row.note:Hide()
     end
-    row.btn:Hide() -- Einladen und Flüstern per Rechtsklick-Menü
+    row.btn:SetShown(not own)
+    if not own then
+        row.btn.label:SetText("Einladen")
+        row.btn.action, row.btn.arg = "invite", p.leader
+    end
     row:Show()
     return height
 end
@@ -1894,12 +1868,15 @@ local function SetApplicantRow(row, y, g, entry)
     row.bg:SetVertexColor(0.16, 0.19, 0.17, 0.9)
     row.text:SetText(ApplicantLine(entry) .. "  |cff9aa28e→|r  " .. ColoredName(g.leader) .. (ActivityShown() and ("  " .. ActivityName(g)) or ""))
     EnableRowMenu(row, entry.name)
-    row.chat:Hide()
+    row.whisper.arg = entry.name
+    row.whisper:Show()
     row.note:Hide()
     row.text:ClearAllPoints()
     row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
-    row.text:SetPoint("RIGHT", row, "RIGHT", -6, 0)
-    row.btn:Hide() -- Einladen und Flüstern per Rechtsklick-Menü
+    row.text:SetPoint("RIGHT", row.whisper, "LEFT", -6, 0)
+    row.btn:Show()
+    row.btn.label:SetText("Einladen")
+    row.btn.action, row.btn.arg = "invite", entry.name
     row:Show()
 end
 
@@ -1969,7 +1946,7 @@ local function SetHeadingRow(row, y, text, key)
     row:SetHeight(24)
     row.bg:SetVertexColor(0.24, 0.27, 0.22, 0.95)
     row.btn:Hide()
-    row.chat:Hide()
+    row.whisper:Hide()
     row.note:Hide()
     row.text:ClearAllPoints()
     row.text:SetPoint("LEFT", row, "LEFT", 8, 0)
@@ -2083,18 +2060,12 @@ local function RefreshControls()
     end
     local searching = db and db.search ~= nil
     if searching then
-        autoCheck:SetChecked(db.search.autoPost and true or false)
-        autoCheck:Disable()
-        autoMinutes:SetText(tostring(db.search.autoMinutes or MIN_AUTO_MINUTES))
         local sa = db.search.startAt or 0
         startTime:SetText(sa > 0 and date("%H:%M", sa) or "")
         needBoxes.T.SetValue(needBoxes.T, db.search.needT or 0)
         needBoxes.H.SetValue(needBoxes.H, db.search.needH or 0)
         needBoxes.D.SetValue(needBoxes.D, db.search.needD or 0)
-    else
-        autoCheck:Enable()
     end
-    ApplyAutoState()
     -- Notiz und Titel sind während der Suche gesperrt (zeigen den Stand der laufenden Suche)
     for _, e in ipairs({ noteBox, titleBox }) do
         local value = searching and ((e == noteBox) and db.search.note or db.search.title) or nil
@@ -2154,36 +2125,34 @@ local function RefreshControls()
         bottomPanel:SetHeight(BOTTOM_BASE_HEIGHT + off)
     end
     titleBox.caption:SetShown(category == "custom")
+    UpdateChatButtons()
 end
 
 UpdateChatButtons = function()
     local left = ChatRemaining()
-    local function Style(b)
-        local s = db and db.search
-        if s and s.autoPost and b.arg == OwnName() then
-            -- Automatisches Posten aktiv: Zeit bis zum nächsten Post, Button gesperrt
-            local rest = math.max(0, (s.nextPost or 0) - Now())
-            b.label:SetText(string.format("%d:%02d", math.floor(rest / 60), rest % 60))
-            b:Disable()
-            b.label:SetTextColor(0.45, 0.47, 0.43)
-        elseif left > 0 then
+    local function Style(b, idleText)
+        if left > 0 then
             b.label:SetText(string.format("%d s", left))
             b:Disable()
             b.label:SetTextColor(0.45, 0.47, 0.43)
         else
-            b.label:SetText("Gildenchat")
+            b.label:SetText(idleText or "Gildenpost")
             b:Enable()
             b.label:SetTextColor(0.64, 0.67, 0.60)
-        end
-    end
-    for _, row in ipairs(grpRows) do
-        if row.chat and row.chat:IsShown() then
-            Style(row.chat)
         end
     end
     for _, sec in ipairs(miniSections) do
         if sec:IsShown() and sec.chat:IsShown() then
             Style(sec.chat)
+        end
+    end
+    -- Großer Button unten neben "Suche starten": nur mit laufender Suche
+    if chatBtn then
+        Style(chatBtn)
+        if not (db and db.search) then
+            chatBtn:Disable()
+            chatBtn.label:SetText("Gildenpost")
+            chatBtn.label:SetTextColor(0.45, 0.47, 0.43)
         end
     end
 end
@@ -2267,9 +2236,6 @@ local function OnStartClick()
         end
         s.solo = true
     end
-    s.autoPost = autoCheck:GetChecked() and true or false
-    s.autoMinutes = math.max(MIN_AUTO_MINUTES, tonumber(autoMinutes:GetText()) or MIN_AUTO_MINUTES)
-    s.nextPost = 0 -- erster Post sofort, danach im eingestellten Abstand
     StartSearch(s)
 end
 
@@ -2554,7 +2520,7 @@ local function Build(parent)
 
     -- Formular: eine Beschriftungsspalte links, Werte in einer Spalte daneben, feste Zeilen
     local LABEL_X, VALUE_X = 16, 96
-    local ROW0, ROW1, ROWS, ROW2, ROW3 = -14, -44, -76, -108, -140
+    local ROW0, ROW1, ROWS, ROW2 = -14, -44, -76, -108
     -- Alles Optionale hängt an diesem Anker; bei "Benutzerdefiniert" rutscht es unter die Titel-Zeile
     local opt = CreateFrame("Frame", nil, bottom)
     opt:SetPoint("TOPLEFT", bottom, "TOPLEFT", 0, 0)
@@ -2673,27 +2639,6 @@ local function Build(parent)
     titleBox.hint:SetPoint("LEFT", titleBox, "RIGHT", 10, 0)
     titleBox.hint:SetText("Pflichtangabe")
 
-    -- Zeile 3: automatisches Posten im Gildenchat
-    RowLabel("Gildenchat", ROW3)
-    autoCheck = CreateFrame("CheckButton", nil, bottom, "UICheckButtonTemplate")
-    autoCheck:SetSize(26, 26)
-    autoCheck:SetPoint("LEFT", opt, "TOPLEFT", VALUE_X - 4, ROW3)
-    local autoLabel = RowText("Suche automatisch posten,", autoCheck, 4)
-    autoTexts.label = autoLabel
-    autoTexts.all = RowText("alle", autoLabel, 6)
-    autoCheck:SetScript("OnClick", ApplyAutoState)
-    autoMinutes = MakeCenterEdit(bottom, 46, true, 5)
-    autoMinutes:SetPoint("LEFT", autoTexts.all, "RIGHT", 10, 0)
-    autoMinutes:SetJustifyH("CENTER")
-    autoMinutes:SetTextInsets(0, 0, 0, 0)
-    autoMinutes:SetText(tostring(MIN_AUTO_MINUTES))
-    autoMinutes:SetScript("OnEditFocusLost", function(self)
-        self:SetText(tostring(math.max(MIN_AUTO_MINUTES, tonumber(self:GetText()) or MIN_AUTO_MINUTES)))
-    end)
-    autoTexts.unit = RowText("Min.", autoMinutes, 8)
-    autoTexts.hint = RowText("(>= 5 Minuten)", autoTexts.unit, 8, true)
-    ApplyAutoState()
-
     -- Rechts: Start-Button mittig neben den Zeilen 1 und 2
     startBtn = MakeFlatButton(bottom, "Suche starten", 160, 34)
     startBtn:SetPoint("RIGHT", opt, "TOPRIGHT", -16, (ROWS + ROW2) / 2)
@@ -2731,9 +2676,32 @@ local function Build(parent)
         startBtn.edges[#startBtn.edges + 1] = t
     end
 
+    -- Gildenchat-Post (manuell, mit Sperre) links neben "Suche starten"
+    chatBtn = MakeFlatButton(bottom, "Gildenpost", 120, 28)
+    chatBtn:SetPoint("RIGHT", startBtn, "LEFT", -10, 0)
+    chatBtn.label:SetFontObject(GameFontNormal)
+    chatBtn:SetScript("OnClick", function()
+        if db and db.search then
+            PostToGuild(OwnName())
+            UpdateChatButtons()
+        end
+    end)
+    chatBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Suche im Gildenchat posten", 1, 0.82, 0)
+        GameTooltip:AddLine(string.format("Cooldown: %d Sekunden", CHAT_COOLDOWN), 0.64, 0.67, 0.60)
+        if not (db and db.search) then
+            GameTooltip:AddLine("Nur mit laufender Suche.", 0.80, 0.40, 0.40)
+        end
+        GameTooltip:Show()
+    end)
+    chatBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+
     local info = bottom:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-    info:SetPoint("RIGHT", opt, "TOPRIGHT", -16, ROW3)
-    info:SetText("Nur Aeternum-Nutzer der Gilde sehen die Suche.")
+    info:SetPoint("BOTTOMRIGHT", bottom, "BOTTOMRIGHT", -16, 10)
+    info:SetText("Nur Gildenmitglieder sehen die Suche.")
 end
 
 local lastQuery = 0
@@ -2791,10 +2759,47 @@ local function Cleanup()
     end
 end
 
+local loggedIn, sinceLogin = false, 0
+
+-- Gespeicherte Suche wiederherstellen und Gruppen/Anmeldungen neu abfragen
+local function RestoreAfterLogin()
+    chatReadyAt = tonumber(db.chatReadyAt) or 0
+    if db.search then
+        if db.search.solo then
+            players[OwnName()] = BuildOwnPlayer()
+        else
+            groups[OwnName()] = BuildOwnGroup()
+        end
+        miniDismissed = false
+    end
+    UpdateMini()
+    RefreshPage()
+end
+
+local function QueryAfterLogin()
+    Send(MSG .. "|Q")
+    if db.search then
+        SendGroup()
+    end
+    for leader in pairs(db.applied) do
+        SendApplication(leader)
+    end
+end
+
 local function OnTick()
+    if not loggedIn then
+        return
+    end
     tick = tick + 1
     if not EnsureDB() then
         return
+    end
+    db.lastSeen = Now() -- letztes Lebenszeichen für die 10-Minuten-Regel beim nächsten Login
+    sinceLogin = sinceLogin + 1
+    if sinceLogin == 3 then
+        RestoreAfterLogin()
+    elseif sinceLogin == 6 then
+        QueryAfterLogin()
     end
     if tick % 30 == 0 then
         Cleanup()
@@ -2811,11 +2816,6 @@ local function OnTick()
             end
         end
     end
-    local s = db.search
-    if s and s.autoPost and Now() >= (s.nextPost or 0) then
-        s.nextPost = Now() + math.max(MIN_AUTO_MINUTES, tonumber(s.autoMinutes) or MIN_AUTO_MINUTES) * 60
-        PostToGuild(OwnName(), true)
-    end
     UpdateMini()
     refreshPending = false
     RefreshPage()
@@ -2831,41 +2831,30 @@ eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_ROLES_ASSIGNED")
 eventFrame:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then
-        if type(C_Timer) == "table" and type(C_Timer.NewTicker) == "function" then
-            C_Timer.NewTicker(1, OnTick)
-        end
-        if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
-            C_Timer.After(3, function()
-                -- Gespeicherte Suche sofort wieder anzeigen; automatisches Posten nicht sofort wiederholen
-                if EnsureDB() then
-                    chatReadyAt = tonumber(db.chatReadyAt) or 0
-                    if db.search then
-                        if db.search.solo then
-                            players[OwnName()] = BuildOwnPlayer()
-                        else
-                            groups[OwnName()] = BuildOwnGroup()
-                        end
-                        if db.search.autoPost and (db.search.nextPost or 0) < Now() + 60 then
-                            db.search.nextPost = Now() + 60
-                        end
-                        miniDismissed = false
-                        UpdateMini()
-                        RefreshPage()
-                    end
+        if EnsureDB() then
+            -- Länger als 10 Minuten offline: Suche und Anmeldungen sind beendet und kommen nicht zurück
+            local last = tonumber(db.lastSeen) or 0
+            if last > 0 and Now() - last > OFFLINE_LIMIT then
+                local had = db.search ~= nil or next(db.applied) ~= nil
+                db.search = nil
+                db.applied = {}
+                ClearSelection()
+                if had then
+                    print("|cffa8b394Aeternum|r: Deine Gruppensuche wurde beendet, weil du länger als 10 Minuten offline warst.")
                 end
-            end)
-            C_Timer.After(25, function()
-                if EnsureDB() then
-                    Send(MSG .. "|Q")
-                    if db.search then
-                        SendGroup()
-                    end
-                    for leader in pairs(db.applied) do
-                        SendApplication(leader)
-                    end
-                end
-            end)
+            end
+            db.lastSeen = Now()
         end
+        loggedIn = true
+        -- Sekundentakt über OnUpdate (unabhängig davon, ob der Client C_Timer.NewTicker kennt)
+        local acc = 0
+        eventFrame:SetScript("OnUpdate", function(_, elapsed)
+            acc = acc + (elapsed or 0)
+            if acc >= 1 then
+                acc = acc % 1
+                OnTick()
+            end
+        end)
     elseif event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ROLES_ASSIGNED" then
         if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
             C_Timer.After(1.5, SendPartyRoles)
