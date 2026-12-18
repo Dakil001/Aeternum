@@ -26,6 +26,20 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify DiscordImport.lua placeholder
+        shell: bash
+        run: |
+          if [[ ! -f "DiscordImport.lua" ]]; then
+            echo "ERROR: DiscordImport.lua placeholder missing."
+            exit 1
+          fi
+          SIZE=$(wc -c < "DiscordImport.lua")
+          if [[ "$SIZE" -gt 512 ]] || grep -qE 'ns\.DiscordImport|profiles\s*=' "DiscordImport.lua"; then
+            echo "ERROR: Real DiscordImport data detected in repository ($SIZE bytes)!"
+            exit 1
+          fi
+          echo "DiscordImport.lua placeholder verified ($SIZE bytes)."
+
       - name: Guard data-only push on main
         id: guard
         if: github.ref == 'refs/heads/main'

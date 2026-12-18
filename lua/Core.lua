@@ -430,6 +430,9 @@ function ns:Init()
     if self.RecipeBook and type(self.RecipeBook.Init) == "function" then
         self.RecipeBook:Init()
     end
+    if self.GroupFinder and type(self.GroupFinder.Init) == "function" then
+        self.GroupFinder:Init()
+    end
 
     table.sort(self.Modules, function(a, b)
         if a.order ~= b.order then

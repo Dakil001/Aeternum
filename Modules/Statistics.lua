@@ -416,7 +416,8 @@ end
 ns:RegisterModule({
     id = "statistics",
     title = "Statistik",
-    order = 25,
+    order = 90,
+    bottom = true, -- ganz unten, direkt über den Einstellungen
     Build = Build,
     OnShow = OnShow,
 })

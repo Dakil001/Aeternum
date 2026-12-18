@@ -469,7 +469,7 @@ local function OnAddonMessage(prefix, message, channel, sender)
         return
     end
 
-    if type(AeternumDB) == "table" then
+    if type(AeternumDB) == "table" and (channel == "GUILD" or ns:IsGuildMember(shortSender)) then
         if type(AeternumDB.addonUsers) ~= "table" then
             AeternumDB.addonUsers = {}
         end

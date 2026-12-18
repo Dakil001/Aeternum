@@ -26,6 +26,7 @@ UI\MinimapButton.lua
 Modules\Info.lua
 Modules\Crafters.lua
 Modules\BiS.lua
+Modules\GroupFinder.lua
 Modules\RecipeBook.lua
 Modules\Members.lua
 Modules\Statistics.lua

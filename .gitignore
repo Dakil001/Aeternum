@@ -17,5 +17,4 @@ Desktop.ini
 raw_icons/
 raid_*.jpg
 
-# Local private Discord import (never commit or package)
-DiscordImport.lua
+# DiscordImport.lua is tracked ONLY as an empty placeholder; local private data uses --skip-worktree

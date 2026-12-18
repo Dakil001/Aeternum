@@ -9,4 +9,3 @@ ignore:
   - README.md
   - docs
   - raw_icons
-  - DiscordImport.lua

@@ -1,0 +1,2 @@
+-- Platzhalter für den optionalen lokalen Discord-Import.
+-- Echte Zuordnungen werden ausschließlich lokal eingelesen und per Gossip-Sync verteilt.
