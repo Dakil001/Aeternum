@@ -108,6 +108,8 @@ function RB:GetCrafters(id)
     return list
 end
 
+local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering", "cooking" }
+
 -- Anzahl der Rezepte einer Kategorie (Beruf), die ein Spieler kann.
 function RB:CountKnownIn(name, category)
     local rec = Store()[name]
@@ -122,6 +124,37 @@ function RB:CountKnownIn(name, category)
         end
     end
     return n
+end
+
+-- Gesamtanzahl der Rezepte über alle Berufe, die ein Spieler kann (sowie der Beruf mit den meisten Rezepten).
+function RB:CountKnownAll(name)
+    local rec = Store()[name]
+    if type(rec) ~= "table" or type(rec.ids) ~= "table" or next(rec.ids) == nil or type(ns.Recipes) ~= "table" then
+        return 0, nil
+    end
+    local total = 0
+    local bestCat, bestCount = nil, 0
+    local seen = {}
+    for _, key in ipairs(PROFESSION_KEYS) do
+        local section = ns.Recipes[key]
+        if type(section) == "table" then
+            local catCount = 0
+            for id in pairs(section) do
+                if type(id) == "number" and rec.ids[id] then
+                    catCount = catCount + 1
+                    if not seen[id] then
+                        seen[id] = true
+                        total = total + 1
+                    end
+                end
+            end
+            if catCount > bestCount then
+                bestCount = catCount
+                bestCat = key
+            end
+        end
+    end
+    return total, bestCat
 end
 
 function RB:CountKnownByMe(ids)
@@ -139,8 +172,6 @@ end
 
 -- Beruf-Prüfung: Markieren darf nur, wer den Beruf selbst hat (laut Berufsliste des eigenen Charakters,
 -- die ns.Professions in AeternumDB.craftCache pflegt).
-local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering", "cooking" }
-
 local function CategoryOf(id)
     if type(ns.Recipes) == "table" then
         for _, key in ipairs(PROFESSION_KEYS) do
@@ -655,6 +686,8 @@ end
 RB.SendMeta = SendMeta
 RB.HandleMeta = HandleRbm
 
+local windowOpen = { trade = false, craft = false }
+
 function RB:Init()
     if self.initialized then
         return
@@ -669,6 +702,22 @@ function RB:Init()
     ns.Sync:RegisterHandler("RBHAVE", HandleRbHave)
     ns.Sync:RegisterHandler("RBSYNC", HandleRbSync)
     ns.Sync:RegisterHandler("RBREQ", HandleRbReq)
+
+    -- Merkt sich innerhalb der Gilde, ob ein Berufefenster offen ist (zusätzlich zur Fenstersichtbarkeit)
+    local winFrame = CreateFrame("Frame")
+    local winMap = {
+        TRADE_SKILL_SHOW = { "trade", true }, TRADE_SKILL_CLOSE = { "trade", false },
+        CRAFT_SHOW = { "craft", true }, CRAFT_CLOSE = { "craft", false },
+    }
+    for event in pairs(winMap) do
+        pcall(winFrame.RegisterEvent, winFrame, event)
+    end
+    winFrame:SetScript("OnEvent", function(_, event)
+        local m = winMap[event]
+        if m then
+            windowOpen[m[1]] = m[2]
+        end
+    end)
 
     ns.Sync:After(math.random(10, 20), function()
         BroadcastOwn()
@@ -1154,14 +1203,19 @@ RefreshList = function()
     local all, list = BuildEntries()
     local hasProf = RB:HasProfessionIn(selectedCategory)
     shownList = list
-    local allMarked = #list > 0
+    local markableCount = 0
+    local allMarked = true
     for _, item in ipairs(list) do
         -- nur Rezepte zählen, die man markieren kann (bei "Alle Berufe" fehlen evtl. Berufe)
-        if not RB:IsKnownByMe(item.id) and RB:CanMark(item.id) then
-            allMarked = false
-            break
+        if RB:CanMark(item.id) then
+            markableCount = markableCount + 1
+            if not RB:IsKnownByMe(item.id) then
+                allMarked = false
+                break
+            end
         end
     end
+    allMarked = markableCount > 0 and allMarked
     if not hasProf then
         manageMode = false
     end
@@ -1235,7 +1289,9 @@ RefreshList = function()
             row.name:SetTextColor(0.87, 0.89, 0.83)
             row.iconBorder:SetVertexColor(0.29, 0.33, 0.31, 1)
         end
+        local canMark = RB:CanMark(item.id)
         row.check:SetShown(manageMode)
+        row.check:SetAlpha(canMark and 1 or 0.25)
         row.checkMark:SetShown(manageMode and known)
         row.knownTex:SetShown(known and not manageMode)
         row.iconBorder:ClearAllPoints()
@@ -1357,25 +1413,6 @@ local function FrameShown(name)
     return type(f) == "table" and type(f.IsShown) == "function" and f:IsShown()
 end
 
--- Merkt sich, ob ein Berufefenster offen ist (Ereignisse), zusätzlich zur Sichtbarkeit der Standardfenster
-local windowOpen = { trade = false, craft = false }
-do
-    local f = CreateFrame("Frame")
-    local map = {
-        TRADE_SKILL_SHOW = { "trade", true }, TRADE_SKILL_CLOSE = { "trade", false },
-        CRAFT_SHOW = { "craft", true }, CRAFT_CLOSE = { "craft", false },
-    }
-    for event in pairs(map) do
-        pcall(f.RegisterEvent, f, event)
-    end
-    f:SetScript("OnEvent", function(_, event)
-        local m = map[event]
-        if m then
-            windowOpen[m[1]] = m[2]
-        end
-    end)
-end
-
 local function IsOtherTradeSkill()
     if type(IsTradeSkillLinked) == "function" and IsTradeSkillLinked() then
         return true
@@ -1447,7 +1484,9 @@ local function ReadProfessionWindow()
         return key, count, Fetcher(GetTradeSkillRecipeLink, GetTradeSkillItemLink, function(i)
             local name, t = GetTradeSkillInfo(i)
             return name, t
-        end, HeaderType)
+        end, HeaderType), function()
+            return windowOpen.trade or FrameShown("TradeSkillFrame")
+        end
     end
     -- 2) altes Verzauberkunst-Fenster (Craft)
     local craftOpen = windowOpen.craft or FrameShown("CraftFrame")
@@ -1464,7 +1503,9 @@ local function ReadProfessionWindow()
         return key, GetNumCrafts() or 0, Fetcher(nil, GetCraftItemLink, function(i)
             local name, _, t = GetCraftInfo(i)
             return name, t
-        end, HeaderType)
+        end, HeaderType), function()
+            return windowOpen.craft or FrameShown("CraftFrame")
+        end
     end
     -- 3) neues Berufefenster (C_TradeSkillUI)
     local ui = type(C_TradeSkillUI) == "table" and C_TradeSkillUI or nil
@@ -1587,6 +1628,14 @@ local function ImportStep(_, elapsed)
     if not job then
         return
     end
+    if job.isOpen and not job.isOpen() then
+        importJob = nil
+        if importFrame then
+            importFrame:SetScript("OnUpdate", nil)
+        end
+        Msg(string.format("%s: Berufefenster wurde geschlossen – Import abgebrochen.", ProfLabel(job.key)))
+        return
+    end
     job.wait = job.wait + (elapsed or 0)
     if job.wait < IMPORT_INTERVAL then
         return
@@ -1623,7 +1672,7 @@ local function ImportFromWindow()
         Msg("Der Import läuft noch.")
         return
     end
-    local key, total, fetch = ReadProfessionWindow()
+    local key, total, fetch, isOpen = ReadProfessionWindow()
     if not key then
         Msg(fetch or "Berufefenster konnte nicht gelesen werden.") -- Fehlertext (3. Rückgabewert)
         return
@@ -1636,7 +1685,7 @@ local function ImportFromWindow()
         Msg("Im Berufefenster wurden keine Rezepte gefunden.")
         return
     end
-    importJob = { key = key, total = total, fetch = fetch, pos = 1, wait = 0, read = 0, unlearned = 0, isNew = 0, known = 0, other = 0, ids = {}, fresh = {} }
+    importJob = { key = key, total = total, fetch = fetch, isOpen = isOpen, pos = 1, wait = 0, read = 0, unlearned = 0, isNew = 0, known = 0, other = 0, ids = {}, fresh = {} }
     if not importFrame then
         importFrame = CreateFrame("Frame")
     end
@@ -1729,6 +1778,8 @@ local function Build(parent)
         self:ClearFocus()
     end)
 
+    local searchClearBtn = ns.UI:AttachSearchClearButton(searchBox)
+
     -- Berufe (inkl. NPC) als Auswahlfeld direkt neben dem Suchfeld
     profDropdown = ns.UI:CreateDropdown(parent, 170, "Beruf wählen", selectedCategory, function()
         local opts = {}
@@ -1747,7 +1798,7 @@ local function Build(parent)
         end
         RefreshList()
     end, true)
-    profDropdown:SetPoint("LEFT", searchBox, "RIGHT", 10, 0)
+    profDropdown:SetPoint("LEFT", searchClearBtn, "RIGHT", 8, 0)
 
     onlyMineBtn = MakeFlatButton(parent, "Nur meine", 90)
     onlyMineBtn:SetPoint("LEFT", profDropdown, "RIGHT", 8, 0)
