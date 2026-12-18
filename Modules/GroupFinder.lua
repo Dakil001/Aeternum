@@ -116,7 +116,7 @@ local DUNGEONS = {
     { "shaper", "Shaper's Terrace", 58, 60 },
     { "stratl", "Stratholme (Live)", 58, 60 },
     { "stratu", "Stratholme (Undead)", 58, 60 },
-    { "ubrs", "Upper Blackrock Spire", 59, 60 },
+    { "ubrs", "Upper Blackrock Spire", 58, 60 },
 }
 local RAIDS = {
     { "barrow", "The Barrow Deeps", 60, 60, 10 },
@@ -134,10 +134,10 @@ local DE_NAME = {
     sma = "Scharlachrotes: Waffenkammer", smc = "Scharlachrotes: Kathedrale",
     drown = "Die Versunkene Stadt", rfd = "Hügel von Razorfen", krol = "Feste Krol'dok",
     ulda = "Uldaman", zf = "Zul'Farrak", mara = "Maraudon", alcaz = "Gefängnis von Alcaz",
-    st = "Der Tempel von Atal'Hakkar", brd = "Blackrocktiefen", dme = "Düsterbruch (Ost)",
-    bmh = "Die Schwarzschlundfeste", lbrs = "Untere Blackrockspitze", dmw = "Düsterbruch (West)",
+    st = "Der Tempel von Atal'Hakkar", brd = "Schwarzfelstiefen (BRD)", dme = "Düsterbruch (Ost)",
+    bmh = "Die Schwarzschlundfeste", lbrs = "Untere Schwarzfelsspitze (LBRS)", dmw = "Düsterbruch (West)",
     dmn = "Düsterbruch (Nord)", scholo = "Scholomance", shaper = "Die Terrasse des Formers",
-    stratl = "Stratholme (Haupttor)", stratu = "Stratholme (Dienstbotentor)", ubrs = "Obere Blackrockspitze",
+    stratl = "Stratholme (Lebend)", stratu = "Stratholme (Untot)", ubrs = "Obere Schwarzfelsspitze (UBRS)",
     barrow = "Die Tiefengrabhügel", hyjal = "Hyjalgipfel", ony = "Onyxias Hort",
 }
 -- Gebiets-IDs der neuen Forever-Instanzen (aus AchievementsClassic): der Client liefert den Namen in seiner Sprache
@@ -1939,7 +1939,7 @@ local function RefreshActivities()
     if category == "custom" then
         hintText:SetText("Benutzerdefiniert: Titel unten eingeben und die Suche starten.")
     elseif #list == 0 then
-        hintText:SetText("Keine Aktivität in deinem Levelbereich. \"Alle Levelbereiche\" zeigt alle an.")
+        hintText:SetText("Keine Aktivität in deinem Levelbereich. Rechtsklick hier: \"Alle Levelbereiche anzeigen\".")
     end
 end
 
@@ -2704,6 +2704,18 @@ local function OnShow()
         if t - lastQuery > 120 then
             lastQuery = t
             Send(MSG .. "|Q")
+        end
+    end
+    if actScroll and actChild then
+        local w = actScroll:GetWidth()
+        if w and w > 10 then
+            actChild:SetWidth(w)
+        end
+    end
+    if grpScroll and grpChild then
+        local w = grpScroll:GetWidth()
+        if w and w > 10 then
+            grpChild:SetWidth(w)
         end
     end
     RefreshPage()
