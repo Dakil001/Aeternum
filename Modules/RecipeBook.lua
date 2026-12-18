@@ -1504,12 +1504,17 @@ local function ReadProfessionWindow()
                 if type(id) ~= "number" then
                     return nil
                 end
-                local name
+                local name, learned
                 if type(ui.GetRecipeInfo) == "function" then
                     local ok, info = pcall(ui.GetRecipeInfo, id)
                     if ok and type(info) == "table" then
                         name = info.name
+                        learned = info.learned
                     end
+                end
+                -- Nur gelernte Rezepte: ist das nicht sicher feststellbar, wird das Rezept nicht übernommen
+                if learned ~= true then
+                    return { unlearned = true }
                 end
                 return { id = id, kind = "spell", name = SpellName(id, name) or name }
             end
@@ -1527,6 +1532,21 @@ end
 
 -- Der Import läuft in kleinen Häppchen über mehrere Frames, damit der Client nicht hängt:
 -- je Durchlauf nur wenige Rezepte lesen/eintragen, danach einmal speichern, senden und die Liste neu zeichnen.
+-- Nach Import/Hinzufügen: nur meine Rezepte des betroffenen Berufs anzeigen
+local function ShowMineOf(key)
+    selectedCategory = key
+    onlyMine = true
+    crafterFilter = nil
+    searchQuery = ""
+    if searchBox then
+        searchBox:SetText("")
+        searchBox:ClearFocus()
+    end
+    if scrollFrame then
+        scrollFrame:SetVerticalScroll(0)
+    end
+end
+
 local IMPORT_CHUNK = 12      -- Rezepte pro Durchlauf
 local IMPORT_INTERVAL = 0.05 -- Sekunden zwischen den Durchläufen
 local SEND_CHUNK = 60        -- IDs pro Sendedurchlauf (Nachrichten laufen zusätzlich über die Sync-Warteschlange)
@@ -1556,14 +1576,9 @@ local function FinishImport(job)
         delay = delay + 1
     end
     RB:SetKnownMany(job.ids, true)
-    local text = string.format("%s: %d Rezepte gelesen, %d neu in der Datenbank, %d schon vorhanden. Alle für dich aktiviert.",
-        ProfLabel(job.key), job.read, job.isNew, job.known)
-    if job.other > 0 then
-        text = text .. string.format(" %d übersprungen (fest hinterlegt oder ID schon vergeben).", job.other)
-    end
-    Msg(text)
-    Msg("Es werden nur die Rezepte gelesen, die im Fenster sichtbar sind. Filter im Berufefenster vorher zurücksetzen.")
+    Msg(string.format("%s: %d Rezepte importiert.", ProfLabel(job.key), #job.ids))
     WarnTooMany()
+    ShowMineOf(job.key)
     RefreshList()
 end
 
@@ -1580,7 +1595,9 @@ local function ImportStep(_, elapsed)
     local last = math.min(job.pos + IMPORT_CHUNK - 1, job.total)
     for i = job.pos, last do
         local rec = job.fetch(i)
-        if rec then
+        if rec and rec.unlearned then
+            job.unlearned = job.unlearned + 1
+        elseif rec then
             job.read = job.read + 1
             local status, have = RB:AddCustom(rec.id, job.key, rec.kind, rec.name, OwnName())
             if status == "new" then
@@ -1619,12 +1636,12 @@ local function ImportFromWindow()
         Msg("Im Berufefenster wurden keine Rezepte gefunden.")
         return
     end
-    importJob = { key = key, total = total, fetch = fetch, pos = 1, wait = 0, read = 0, isNew = 0, known = 0, other = 0, ids = {}, fresh = {} }
+    importJob = { key = key, total = total, fetch = fetch, pos = 1, wait = 0, read = 0, unlearned = 0, isNew = 0, known = 0, other = 0, ids = {}, fresh = {} }
     if not importFrame then
         importFrame = CreateFrame("Frame")
     end
     importFrame:SetScript("OnUpdate", ImportStep)
-    Msg(string.format("%s: Import läuft (%d Zeilen) ...", ProfLabel(key), total))
+    Msg(string.format("%s: Import läuft ...", ProfLabel(key)))
 end
 
 local function AddFromLink(text)
@@ -1657,6 +1674,7 @@ local function AddFromLink(text)
     Msg(string.format("%s: %s ist jetzt %s und für dich aktiviert.", ProfLabel(cat), name or tostring(id),
         status == "new" and "neu in der Datenbank" or "schon in der Datenbank"))
     WarnTooMany()
+    ShowMineOf(cat)
     RefreshList()
     return true
 end
