@@ -89,6 +89,7 @@ local RECIPEBOOK_PROFS = {
     alchemy = true,
     tailoring = true,
     engineering = true,
+    cooking = true,
 }
 local RECIPEBOOK_PROF_ORDER = {
     "alchemy",
@@ -97,6 +98,7 @@ local RECIPEBOOK_PROF_ORDER = {
     "blacksmithing",
     "tailoring",
     "enchanting",
+    "cooking",
 }
 
 local PROF_COLORS = {
@@ -125,7 +127,7 @@ local headerFrame
 local nameHeaderText
 local addonHeaderBtn
 local skillHeaderText
-local bookHeaderText
+local bookHeaderText, bookHeaderBtn
 local twinkHeaderText
 local actionsHeaderText
 
@@ -326,9 +328,9 @@ local function ComputeLayout(availWidth, allMode)
         local twinkW = math.floor(math.max(90, math.min(140, w * 0.18)))
         local twinkX = NAME_X + nameW + 10
         local profsX = twinkX + twinkW + 10
-        local actionsX = math.max(profsX + 90 + BOOK_W + 22, w - 54)
-        local bookX = actionsX - BOOK_W - 12
-        local profsW = math.max(90, bookX - profsX - 10)
+        local actionsX = math.max(profsX + 90 + 22, w - 54)
+        local bookX = actionsX - BOOK_W - 12 -- ungenutzt (Spalte ist im Alle-Modus ausgeblendet)
+        local profsW = math.max(90, actionsX - profsX - 22)
         return {
             allMode = true,
             availWidth = w,
@@ -703,8 +705,11 @@ local function EnsureSelectedProfession(stats)
 end
 
 local function IsSortKeyVisible(key)
-    if key == "name" or key == "recipes" then
+    if key == "name" then
         return true
+    end
+    if key == "recipes" then
+        return selectedProfession ~= nil
     end
     return key == "skill" and selectedProfession ~= nil
 end
@@ -957,8 +962,18 @@ local function UpdateHeaders(layout)
 
     bookHeaderText:ClearAllPoints()
     bookHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.bookX, 0)
-    ns.UI:ApplySortLabel(bookHeaderText, "Rezepte", sortKey == "recipes", sortAsc)
-    bookHeaderText:Show()
+    if layout.allMode then
+        bookHeaderText:Hide()
+        if bookHeaderBtn then
+            bookHeaderBtn:Hide()
+        end
+    else
+        ns.UI:ApplySortLabel(bookHeaderText, "Rezepte", sortKey == "recipes", sortAsc)
+        bookHeaderText:Show()
+        if bookHeaderBtn then
+            bookHeaderBtn:Show()
+        end
+    end
 
     actionsHeaderText:ClearAllPoints()
     actionsHeaderText:SetPoint("LEFT", headerFrame, "LEFT", layout.actionsX - 8, 0)
@@ -1100,7 +1115,7 @@ local function RefreshList(resetScroll)
             row.bookText:SetText("-")
             row.bookText:SetTextColor(0.55, 0.59, 0.50)
         end
-        row.bookText:Show()
+        row.bookText:SetShown(not layout.allMode)
         row.whisperBtn:ClearAllPoints()
         row.whisperBtn:SetPoint("LEFT", row, "LEFT", layout.actionsX, 0)
         row.mailBtn:ClearAllPoints()
@@ -1746,7 +1761,10 @@ local function Build(parent)
         end
         SetSort("skill")
     end)
-    ns.UI:AttachSortButton(headerFrame, bookHeaderText, function()
+    bookHeaderBtn = ns.UI:AttachSortButton(headerFrame, bookHeaderText, function()
+        if not selectedProfession then
+            return
+        end
         SetSort("recipes")
     end)
     local headerLine = listPanel:CreateTexture(nil, "ARTWORK")
