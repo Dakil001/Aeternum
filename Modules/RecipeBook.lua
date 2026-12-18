@@ -106,8 +106,6 @@ function RB:GetCrafters(id)
     return list
 end
 
-local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering" }
-
 -- Anzahl der Rezepte einer Kategorie (Beruf), die ein Spieler kann.
 function RB:CountKnownIn(name, category)
     local rec = Store()[name]
@@ -122,37 +120,6 @@ function RB:CountKnownIn(name, category)
         end
     end
     return n
-end
-
--- Gesamtanzahl der Rezepte über alle Berufe, die ein Spieler kann (sowie der Beruf mit den meisten Rezepten).
-function RB:CountKnownAll(name)
-    local rec = Store()[name]
-    if type(rec) ~= "table" or type(rec.ids) ~= "table" or next(rec.ids) == nil or type(ns.Recipes) ~= "table" then
-        return 0, nil
-    end
-    local total = 0
-    local bestCat, bestCount = nil, 0
-    local seen = {}
-    for _, key in ipairs(PROFESSION_KEYS) do
-        local section = ns.Recipes[key]
-        if type(section) == "table" then
-            local catCount = 0
-            for id in pairs(section) do
-                if type(id) == "number" and rec.ids[id] then
-                    catCount = catCount + 1
-                    if not seen[id] then
-                        seen[id] = true
-                        total = total + 1
-                    end
-                end
-            end
-            if catCount > bestCount then
-                bestCount = catCount
-                bestCat = key
-            end
-        end
-    end
-    return total, bestCat
 end
 
 function RB:CountKnownByMe(ids)
@@ -170,6 +137,8 @@ end
 
 -- Beruf-Prüfung: Markieren darf nur, wer den Beruf selbst hat (laut Berufsliste des eigenen Charakters,
 -- die ns.Professions in AeternumDB.craftCache pflegt).
+local PROFESSION_KEYS = { "enchanting", "blacksmithing", "leatherworking", "alchemy", "tailoring", "engineering" }
+
 local function CategoryOf(id)
     if type(ns.Recipes) == "table" then
         for _, key in ipairs(PROFESSION_KEYS) do
@@ -186,6 +155,19 @@ function RB:HasProfession(key)
     local cache = type(AeternumDB) == "table" and AeternumDB.craftCache or nil
     local rec = type(cache) == "table" and cache[OwnName()] or nil
     return type(rec) == "table" and type(rec.profs) == "table" and rec.profs[key] ~= nil
+end
+
+-- Hat der eigene Charakter den Beruf? Für "all": mindestens einen der Berufe.
+function RB:HasProfessionIn(key)
+    if key == "all" then
+        for _, k in ipairs(PROFESSION_KEYS) do
+            if self:HasProfession(k) then
+                return true
+            end
+        end
+        return false
+    end
+    return self:HasProfession(key)
 end
 
 function RB:CanMark(id)
@@ -512,6 +494,7 @@ local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local ROW_H = 42
 
 local CATEGORIES = {
+    { key = "all",            label = "Alle Berufe", icon = "Interface\\Icons\\INV_Misc_Book_09" },
     { key = "enchanting",     label = "Verzauberkunst" },
     { key = "blacksmithing",  label = "Schmiedekunst" },
     { key = "leatherworking", label = "Lederverarbeitung" },
@@ -526,13 +509,13 @@ local headerCheck, headerCheckMark, headerName
 local shownList = {}
 local manageMode = false
 local headerAllMarked = false
-local categoryButtons = {}
+local profDropdown
 local rowPool = {}
-local selectedCategory = "enchanting"
+local selectedCategory = "all"
 local searchQuery = ""
 local onlyMine = false
 local crafterFilter = nil
-local showAllBtn, headerCrafters, headerZone, headerRowFrame
+local showAllBtn, headerCrafters, headerZone, headerRowFrame, headerProf
 
 local function IconFor(id, kind)
     local icon
@@ -699,28 +682,35 @@ end
 
 -- Liste der Rezepte der gewählten Kategorie (gefiltert, nach Namen sortiert).
 local function BuildEntries()
-    local section
+    -- Quellen: gewählter Beruf, NPC oder bei "Alle Berufe" alle Berufe (ohne NPC)
+    local sources = {}
     if selectedCategory == "npc" then
-        section = ns.NPCEnchants
+        sources[1] = { key = "npc", section = ns.NPCEnchants }
+    elseif selectedCategory == "all" then
+        for _, key in ipairs(PROFESSION_KEYS) do
+            sources[#sources + 1] = { key = key, section = type(ns.Recipes) == "table" and ns.Recipes[key] or nil }
+        end
     else
-        section = type(ns.Recipes) == "table" and ns.Recipes[selectedCategory] or nil
+        sources[1] = { key = selectedCategory, section = type(ns.Recipes) == "table" and ns.Recipes[selectedCategory] or nil }
     end
     local all, filtered = {}, {}
-    if type(section) ~= "table" then
-        return all, filtered
-    end
     local q = ns:LowerUTF8((searchQuery or ""):match("^%s*(.-)%s*$") or "")
-    for id, entry in pairs(section) do
-        if type(id) == "number" and type(entry) == "table" then
-            local name = entry.nameDE or tostring(id)
-            local item = { id = id, name = name, kind = entry.kind or "spell", formula = entry.formula, cooldown = entry.cooldown, npc = entry.npc, zone = entry.zone, lower = ns:LowerUTF8(name) }
-            all[#all + 1] = item
-            local matches = (q == "") or item.lower:find(q, 1, true) ~= nil
-            if matches and crafterFilter and not RB:IsKnown(crafterFilter, id) then
-                matches = false
-            end
-            if matches and (not (onlyMine and RB:HasProfession(selectedCategory)) or RB:IsKnownByMe(id)) then
-                filtered[#filtered + 1] = item
+    local hasProfFilter = onlyMine and RB:HasProfessionIn(selectedCategory)
+    for _, src in ipairs(sources) do
+        if type(src.section) == "table" then
+            for id, entry in pairs(src.section) do
+                if type(id) == "number" and type(entry) == "table" then
+                    local name = entry.nameDE or tostring(id)
+                    local item = { id = id, cat = src.key, name = name, kind = entry.kind or "spell", formula = entry.formula, cooldown = entry.cooldown, npc = entry.npc, zone = entry.zone, lower = ns:LowerUTF8(name) }
+                    all[#all + 1] = item
+                    local matches = (q == "") or item.lower:find(q, 1, true) ~= nil
+                    if matches and crafterFilter and not RB:IsKnown(crafterFilter, id) then
+                        matches = false
+                    end
+                    if matches and (not hasProfFilter or RB:IsKnownByMe(id)) then
+                        filtered[#filtered + 1] = item
+                    end
+                end
             end
         end
     end
@@ -801,6 +791,15 @@ local function ShowRowTooltip(row)
     GameTooltip:Show()
 end
 
+local function CategoryLabel(key)
+    for _, cat in ipairs(CATEGORIES) do
+        if cat.key == key then
+            return cat.label
+        end
+    end
+    return tostring(key)
+end
+
 local RefreshList
 
 local function GetRow(index)
@@ -850,16 +849,24 @@ local function GetRow(index)
     row.icon:SetPoint("CENTER", row.iconBorder, "CENTER", 0, 0)
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 
-    row.crafters = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    row.crafters = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     row.crafters:SetPoint("RIGHT", row, "RIGHT", -12, 0)
-    row.crafters:SetWidth(170)
+    row.crafters:SetWidth(200)
     row.crafters:SetJustifyH("RIGHT")
 
-    row.zone = row:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    row.zone = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     row.zone:SetPoint("RIGHT", row, "RIGHT", -12, 0)
     row.zone:SetWidth(150)
     row.zone:SetJustifyH("RIGHT")
     row.zone:SetWordWrap(false)
+
+    row.prof = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    row.prof:SetPoint("RIGHT", row, "RIGHT", -218, 0)
+    row.prof:SetWidth(140)
+    row.prof:SetJustifyH("RIGHT")
+    row.prof:SetWordWrap(false)
+    row.prof:SetTextColor(0.87, 0.89, 0.83)
+    row.prof:Hide()
 
     row.knownTex = row:CreateTexture(nil, "ARTWORK")
     row.knownTex:SetSize(18, 18)
@@ -889,7 +896,7 @@ local function GetRow(index)
         if not manageMode then
             if ns.CraftersShowRecipe and selectedCategory ~= "npc" then
                 GameTooltip:Hide()
-                ns.CraftersShowRecipe(self.entryId, selectedCategory, self.entryName)
+                ns.CraftersShowRecipe(self.entryId, self.entryCat or selectedCategory, self.entryName)
             end
             return
         end
@@ -911,27 +918,30 @@ RefreshList = function()
     if not rootFrame then
         return
     end
-    for _, btn in ipairs(categoryButtons) do
-        StyleFlat(btn, btn.categoryKey == selectedCategory)
+    if profDropdown then
+        profDropdown:SetValue(selectedCategory)
     end
-    local hasProfForFilter = RB:HasProfession(selectedCategory)
+    local hasProfForFilter = RB:HasProfessionIn(selectedCategory)
     StyleFlat(onlyMineBtn, onlyMine and hasProfForFilter)
     onlyMineBtn:SetAlpha(hasProfForFilter and 1 or 0.4)
     local filterActive = crafterFilter ~= nil or (onlyMine and hasProfForFilter) or (searchQuery or "") ~= ""
     StyleFlat(showAllBtn, not filterActive)
 
     local isNpc = selectedCategory == "npc"
+    local isAll = selectedCategory == "all"
+    headerProf:SetShown(isAll)
     headerCrafters:SetText(isNpc and "NPC" or "Handwerker")
     headerCrafters:ClearAllPoints()
     headerCrafters:SetPoint("RIGHT", headerRowFrame, "RIGHT", isNpc and -172 or -12, 0)
     headerZone:SetShown(isNpc)
 
     local all, list = BuildEntries()
-    local hasProf = RB:HasProfession(selectedCategory)
+    local hasProf = RB:HasProfessionIn(selectedCategory)
     shownList = list
     local allMarked = #list > 0
     for _, item in ipairs(list) do
-        if not RB:IsKnownByMe(item.id) then
+        -- nur Rezepte zählen, die man markieren kann (bei "Alle Berufe" fehlen evtl. Berufe)
+        if not RB:IsKnownByMe(item.id) and RB:CanMark(item.id) then
             allMarked = false
             break
         end
@@ -985,7 +995,7 @@ RefreshList = function()
     for index, item in ipairs(list) do
         local row = GetRow(index)
         local known = RB:IsKnownByMe(item.id)
-        row.entryId, row.entryKind, row.entryName = item.id, item.kind, item.name
+        row.entryId, row.entryKind, row.entryName, row.entryCat = item.id, item.kind, item.name, item.cat
         row.entryCooldown = CooldownText(item.cooldown)
         row.icon:SetTexture(IconFor(item.id, item.kind))
         if row.entryCooldown then
@@ -1017,8 +1027,14 @@ RefreshList = function()
         end
         row.crafters:ClearAllPoints()
         row.crafters:SetPoint("RIGHT", row, "RIGHT", isNpc and -172 or -12, 0)
-        row.crafters:SetWidth(isNpc and 250 or 170)
+        row.crafters:SetWidth(isNpc and 250 or 200)
         row.zone:SetShown(isNpc)
+        row.prof:SetShown(isAll)
+        row.knownTex:ClearAllPoints()
+        row.knownTex:SetPoint("RIGHT", isAll and row.prof or row.crafters, "LEFT", -6, 0)
+        if isAll then
+            row.prof:SetText(CategoryLabel(item.cat))
+        end
         if isNpc then
             if type(item.zone) == "string" and item.zone ~= "" then
                 row.zone:SetText(item.zone)
@@ -1065,41 +1081,14 @@ local function Build(parent)
         crafterFilter = nil
     end)
 
-    -- Berufe
-    local x = 0
-    for _, cat in ipairs(CATEGORIES) do
-        local btn = MakeFlatButton(parent, cat.label, 100)
-        local meta = type(ns.ProfessionMeta) == "table" and ns.ProfessionMeta[cat.key] or nil
-        btn.icon = btn:CreateTexture(nil, "ARTWORK")
-        btn.icon:SetSize(16, 16)
-        btn.icon:SetPoint("LEFT", btn, "LEFT", 8, 0)
-        btn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        btn.icon:SetTexture(cat.icon or (meta and meta.icon) or QUESTION)
-        btn.label:ClearAllPoints()
-        btn.label:SetPoint("LEFT", btn.icon, "RIGHT", 6, 0)
-        btn:SetWidth(math.max(70, (btn.label:GetStringWidth() or 60) + 8 + 16 + 6 + 10))
-        btn:SetPoint("TOPLEFT", parent, "TOPLEFT", x, 0)
-        btn.categoryKey = cat.key
-        btn:SetScript("OnClick", function(self)
-            selectedCategory = self.categoryKey
-            local list = scrollFrame
-            if list then
-                list:SetVerticalScroll(0)
-            end
-            RefreshList()
-        end)
-        categoryButtons[#categoryButtons + 1] = btn
-        x = x + btn:GetWidth() + 4
-    end
-
     -- Suche und Filter
     local searchLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -37)
+    searchLabel:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -5)
     searchLabel:SetText("Suche:")
     searchLabel:SetTextColor(0.87, 0.89, 0.83)
 
     searchBox = CreateFrame("EditBox", "AeternumRecipeBookSearchBox", parent, "InputBoxTemplate")
-    searchBox:SetSize(190, 24)
+    searchBox:SetSize(160, 24)
     searchBox:SetPoint("LEFT", searchLabel, "RIGHT", 8, 0)
     searchBox:SetAutoFocus(false)
     searchBox:SetMaxLetters(50)
@@ -1111,12 +1100,30 @@ local function Build(parent)
         self:ClearFocus()
     end)
 
-    local searchClearBtn = ns.UI:AttachSearchClearButton(searchBox)
+    -- Berufe (inkl. NPC) als Auswahlfeld direkt neben dem Suchfeld
+    profDropdown = ns.UI:CreateDropdown(parent, 170, "Beruf wählen", selectedCategory, function()
+        local opts = {}
+        for _, cat in ipairs(CATEGORIES) do
+            local meta = type(ns.ProfessionMeta) == "table" and ns.ProfessionMeta[cat.key] or nil
+            opts[#opts + 1] = { key = cat.key, label = cat.label, icon = cat.icon or (meta and meta.icon) or QUESTION }
+        end
+        return opts
+    end, function(key)
+        if not key then
+            return
+        end
+        selectedCategory = key
+        if scrollFrame then
+            scrollFrame:SetVerticalScroll(0)
+        end
+        RefreshList()
+    end, true)
+    profDropdown:SetPoint("LEFT", searchBox, "RIGHT", 10, 0)
 
     onlyMineBtn = MakeFlatButton(parent, "Nur meine", 90)
-    onlyMineBtn:SetPoint("LEFT", searchClearBtn, "RIGHT", 10, 0)
+    onlyMineBtn:SetPoint("LEFT", profDropdown, "RIGHT", 8, 0)
     onlyMineBtn:SetScript("OnClick", function()
-        if not RB:HasProfession(selectedCategory) then
+        if not RB:HasProfessionIn(selectedCategory) then
             return
         end
         onlyMine = not onlyMine
@@ -1126,7 +1133,7 @@ local function Build(parent)
     manageBtn = MakeFlatButton(parent, "Verwalten", 90)
     manageBtn:SetPoint("LEFT", onlyMineBtn, "RIGHT", 6, 0)
     manageBtn:SetScript("OnClick", function()
-        if not RB:HasProfession(selectedCategory) then
+        if not RB:HasProfessionIn(selectedCategory) then
             return
         end
         manageMode = not manageMode
@@ -1140,11 +1147,9 @@ local function Build(parent)
         RefreshList()
     end)
     manageBtn:SetScript("OnEnter", function(self)
-        if RB:HasProfession(selectedCategory) then
-            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-            GameTooltip:AddLine("Rezepte markieren, die du herstellen kannst", 1, 1, 1)
-            GameTooltip:Show()
-        end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Handwerker können hier ihre Rezepte aktivieren, die andere Spieler sehen sollen.", 1, 1, 1, true)
+        GameTooltip:Show()
     end)
     manageBtn:SetScript("OnLeave", function()
         GameTooltip:Hide()
@@ -1165,9 +1170,80 @@ local function Build(parent)
         RefreshList()
     end)
 
+    -- Info-Icon ganz rechts in der Filterzeile
+    local infoBtn = CreateFrame("Button", nil, parent)
+    infoBtn:SetSize(22, 22)
+    infoBtn:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, -4)
+    infoBtn:RegisterForClicks("LeftButtonUp")
+    local infoIcon = infoBtn:CreateTexture(nil, "ARTWORK")
+    infoIcon:SetTexture("Interface\\FriendsFrame\\InformationIcon")
+    infoIcon:SetAllPoints(infoBtn)
+    infoIcon:SetVertexColor(0.66, 0.70, 0.58, 1)
+    local infoHl = infoBtn:CreateTexture(nil, "HIGHLIGHT")
+    infoHl:SetTexture("Interface\\FriendsFrame\\InformationIcon")
+    infoHl:SetAllPoints(infoBtn)
+    infoHl:SetVertexColor(1, 1, 1, 0.35)
+    infoHl:SetBlendMode("ADD")
+    -- Infofenster erscheint bei Mausover über dem Icon (statt Tooltip)
+    local infoPanel = CreateFrame("Frame", nil, UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    infoPanel:SetFrameStrata("DIALOG")
+    infoPanel:SetFrameLevel(60)
+    infoPanel:SetClampedToScreen(true)
+    infoPanel:SetWidth(440)
+    if type(infoPanel.SetBackdrop) == "function" then
+        infoPanel:SetBackdrop({
+            bgFile = WHITE,
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true, tileSize = 16, edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        infoPanel:SetBackdropColor(0.09, 0.11, 0.10, 0.98)
+        infoPanel:SetBackdropBorderColor(0.49, 0.54, 0.47, 1)
+    end
+    infoPanel:Hide()
+    local infoTitle = infoPanel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    infoTitle:SetPoint("TOPLEFT", infoPanel, "TOPLEFT", 16, -14)
+    infoTitle:SetText("Rezeptbuch")
+    infoTitle:SetTextColor(0.72, 0.77, 0.63)
+    local infoText = infoPanel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    infoText:SetPoint("TOPLEFT", infoTitle, "BOTTOMLEFT", 0, -10)
+    infoText:SetWidth(408)
+    infoText:SetJustifyH("LEFT")
+    infoText:SetSpacing(3)
+    infoText:SetText(table.concat({
+        "Hier siehst du alle Rezepte der Berufe, die in Forever wichtig sind.",
+        "",
+        "• Über „Verwalten“ markierst du, welche Rezepte du selbst kannst. Andere Spieler sehen nur die Rezepte, die du hier aktivierst.",
+        "• Ein Klick auf ein Rezept zeigt, wer in der Gilde es herstellen kann.",
+        "• Shift+Klick fügt den Link in den Chat ein.",
+        "• Bei Rezepten mit Abklingzeit (z. B. Transmutationen, Mondstoff) steht die Zeit in Klammern hinter dem Namen.",
+        "",
+        "Bitte pflegt eure Rezepte, damit alle wissen, wen sie ansprechen können.",
+    }, "\n"))
+    local function CloseInfo()
+        infoPanel:Hide()
+    end
+    infoBtn:SetScript("OnEnter", function(self)
+        infoPanel:SetHeight(math.max(60, (infoText:GetStringHeight() or 120) + 62))
+        infoPanel:ClearAllPoints()
+        infoPanel:SetPoint("TOPRIGHT", self, "BOTTOMRIGHT", 0, -4)
+        infoPanel:Show()
+    end)
+    infoBtn:SetScript("OnLeave", CloseInfo)
+    parent:HookScript("OnHide", CloseInfo)
+
+    -- Hinweiszeile über der Liste
+    local hintLine = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    hintLine:SetPoint("TOPLEFT", parent, "TOPLEFT", 2, -37)
+    hintLine:SetPoint("RIGHT", parent, "RIGHT", -4, 0)
+    hintLine:SetJustifyH("LEFT")
+    hintLine:SetWordWrap(false)
+    hintLine:SetTextColor(0.72, 0.77, 0.63)
+    hintLine:SetText("Handwerker können die Rezepte, die andere Spieler sehen sollen, über „Verwalten“ aktivieren.")
+
     -- Liste
     local listPanel = MakePanel(parent)
-    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -66)
+    listPanel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, -58)
     listPanel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
 
     scrollFrame = CreateFrame("ScrollFrame", "AeternumRecipeBookScrollFrame", listPanel, "UIPanelScrollFrameTemplate")
@@ -1195,7 +1271,7 @@ local function Build(parent)
     headerCheckMark:SetAllPoints(headerCheck)
     headerCheckMark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
     headerCheck:SetScript("OnClick", function()
-        if not manageMode or not RB:HasProfession(selectedCategory) then
+        if not manageMode or not RB:HasProfessionIn(selectedCategory) then
             return
         end
         local ids = {}
@@ -1224,6 +1300,14 @@ local function Build(parent)
     headerCrafters:SetPoint("RIGHT", headerRow, "RIGHT", -12, 0)
     headerCrafters:SetText("Handwerker")
     headerCrafters:SetTextColor(0.72, 0.77, 0.63)
+
+    headerProf = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    headerProf:SetPoint("RIGHT", headerRow, "RIGHT", -218, 0)
+    headerProf:SetWidth(140)
+    headerProf:SetJustifyH("RIGHT")
+    headerProf:SetText("Beruf")
+    headerProf:SetTextColor(0.72, 0.77, 0.63)
+    headerProf:Hide()
 
     headerZone = headerRow:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     headerZone:SetPoint("RIGHT", headerRow, "RIGHT", -12, 0)
